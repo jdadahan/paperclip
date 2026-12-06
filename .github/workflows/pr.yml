@@ -186,7 +186,8 @@ jobs:
 
       - name: Verify Docker entrypoint against disposable volumes
         run: |
-          sh -n scripts/docker-entrypoint.sh scripts/test-docker-entrypoint.sh
+          sh -n scripts/docker-entrypoint.sh
+          sh -n scripts/test-docker-entrypoint.sh
           docker build --target base -t paperclip-entrypoint-qa .
           sh scripts/test-docker-entrypoint.sh paperclip-entrypoint-qa
 
