@@ -11,14 +11,19 @@ script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 docker image inspect "$image" >/dev/null
 fresh_volume=$(docker volume create)
 existing_volume=
+recovery_volume=
 cleanup() {
     docker volume rm "$fresh_volume" >/dev/null
+    if [ -n "$recovery_volume" ]; then
+        docker volume rm "$recovery_volume" >/dev/null
+    fi
     if [ -n "$existing_volume" ]; then
         docker volume rm "$existing_volume" >/dev/null
     fi
 }
 trap cleanup EXIT
 existing_volume=$(docker volume create)
+recovery_volume=$(docker volume create)
 
 run_entrypoint() {
     volume=$1
@@ -31,6 +36,16 @@ run_entrypoint() {
 
 run_entrypoint "$fresh_volume"
 echo "Fresh root-owned volume is writable by the default node user."
+
+docker run --rm --network none --entrypoint sh \
+    --mount "type=volume,source=$recovery_volume,target=/paperclip,volume-nocopy" \
+    "$image" -c 'mkdir -m 700 /paperclip/lost+found'
+run_entrypoint "$recovery_volume"
+docker run --rm --network none --entrypoint sh \
+    --mount "type=volume,source=$recovery_volume,target=/paperclip,volume-nocopy" \
+    "$image" -c 'test "$(stat -c %u:%g /paperclip/lost+found)" = 0:0 &&
+        test "$(stat -c %a /paperclip/lost+found)" = 700'
+echo "Fresh filesystem recovery directory is preserved."
 
 docker run --rm --network none --entrypoint sh \
     --mount "type=volume,source=$existing_volume,target=/paperclip,volume-nocopy" \

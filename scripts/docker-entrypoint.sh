@@ -28,10 +28,26 @@ if [ "$current_uid" -ne "$PUID" ] || [ "$current_gid" -ne "$PGID" ]; then
         usermod -g "$PGID" node
     fi
     chown node:node /paperclip
-elif [ -d /paperclip ] && [ ! -L /paperclip ] && [ -z "$volume_entry" ] \
-    && ! gosu node test -w /paperclip && [ "$(stat -c %u /paperclip)" = "0" ]; then
-    # A fresh mount can hide the image's node-owned directory.
-    chown node:node /paperclip
+elif [ -d /paperclip ] && [ ! -L /paperclip ] && ! gosu node test -w /paperclip; then
+    # Fresh ext filesystems can contain their root-owned recovery directory.
+    # Never change ownership of existing application entries.
+    app_entry=$volume_entry
+    if [ -d /paperclip/lost+found ] && [ ! -L /paperclip/lost+found ] \
+        && [ "$(stat -c %u /paperclip/lost+found)" = "0" ]; then
+        app_entry=$(find /paperclip -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)
+    fi
+    if [ -z "$app_entry" ] && [ "$(stat -c %u /paperclip)" = "0" ]; then
+        echo "Initializing fresh /paperclip mount root for node"
+        chown node:node /paperclip
+    else
+        echo "Paperclip mount is not writable by node; existing application data or unexpected mount ownership requires operator review." >&2
+        exit 1
+    fi
+fi
+
+if ! gosu node test -w /paperclip; then
+    echo "Paperclip mount is not writable by node after initialization." >&2
+    exit 1
 fi
 
 exec gosu node "$@"
