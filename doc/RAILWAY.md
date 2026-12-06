@@ -22,7 +22,7 @@ Configure these variables on the isolated app service.
 
 Railway supplies `PORT`. The app binds to `0.0.0.0`. The private exposure setting checks request hostnames. Use private ingress or an access-controlled gateway for network access. Keep the health-check hostname on the allowlist and keep the auth origin scoped to the browser origin. Use the [bootstrap procedure](DEPLOYMENT-MODES.md) in a private operator session, then verify the intended signup policy. Store credentials and invite URLs in approved private channels.
 
-Before the first app start, confirm the mounted directory is writable by the image's `node` user. The entrypoint initializes the mount root for an empty, root-owned mount that the `node` user cannot write to. For an existing mount, identify the owner and expected UID/GID before changing permissions. Verify the app can write uploads and its key after boot.
+Before the first app start, confirm the mounted directory is writable by the image's `node` user. The entrypoint initializes the mount root for an empty, root-owned mount that the `node` user cannot write to. On nonempty mounts, startup rejects changes from the image UID/GID. Back up the volume and migrate ownership separately if its contents require a different runtime identity. Verify the app can write uploads and its key after boot.
 
 ## Acceptance checks
 
