@@ -67,3 +67,23 @@ docker run --rm --network none --entrypoint sh \
         test "$(cat /paperclip/.existing)" = preserve &&
         test ! -e /paperclip/probe'
 echo "UID/GID remapping was rejected and existing content and ownership were preserved."
+
+# A writable symbolic link is not a valid mount, even at the default UID/GID.
+# This uses a fresh disposable container, not the persistent volume fixtures.
+if output=$(docker run --rm -i --network none --entrypoint sh \
+    "$image" -c '
+        set -eu
+        test ! -e /paperclip && test ! -L /paperclip
+        mkdir /tmp/paperclip-target
+        chown node:node /tmp/paperclip-target
+        ln -s /tmp/paperclip-target /paperclip
+        exec sh -s -- sh -c "touch /paperclip/probe"
+    ' < "$script_dir/docker-entrypoint.sh" 2>&1); then
+    echo "Writable symbolic-link mount unexpectedly accepted." >&2
+    exit 1
+fi
+case "$output" in
+    *"Paperclip mount must be a real directory"*) ;;
+    *) printf '%s\n' "$output" >&2; exit 1 ;;
+esac
+echo "Writable symbolic-link mount was rejected."

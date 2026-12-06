@@ -7,10 +7,12 @@ PGID=${USER_GID:-1000}
 current_uid=$(id -u node)
 current_gid=$(id -g node)
 
-volume_entry=
-if [ -d /paperclip ] && [ ! -L /paperclip ]; then
-    volume_entry=$(find /paperclip -mindepth 1 -maxdepth 1 -print -quit)
+if [ ! -d /paperclip ] || [ -L /paperclip ]; then
+    echo "Paperclip mount must be a real directory; refusing missing or symbolic-link /paperclip." >&2
+    exit 1
 fi
+
+volume_entry=$(find /paperclip -mindepth 1 -maxdepth 1 -print -quit)
 
 if [ "$current_uid" -ne "$PUID" ] || [ "$current_gid" -ne "$PGID" ]; then
     if [ ! -d /paperclip ] || [ -L /paperclip ] || [ -n "$volume_entry" ]; then
