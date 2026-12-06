@@ -5,8 +5,7 @@ set -e
 PUID=${USER_UID:-1000}
 PGID=${USER_GID:-1000}
 
-# Adjust the node user's UID/GID if they differ from the runtime request
-# and fix volume ownership only when a remap is needed
+# Adjust the node user's UID/GID if they differ from the runtime request.
 changed=0
 
 if [ "$(id -u node)" -ne "$PUID" ]; then
@@ -24,6 +23,12 @@ fi
 
 if [ "$changed" = "1" ]; then
     chown -R node:node /paperclip
+elif [ -d /paperclip ] && [ ! -L /paperclip ] \
+    && ! gosu node test -w /paperclip \
+    && [ "$(stat -c %u /paperclip)" = "0" ] \
+    && [ -z "$(find /paperclip -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    # A fresh mount can hide the image's node-owned directory.
+    chown node:node /paperclip
 fi
 
 exec gosu node "$@"
