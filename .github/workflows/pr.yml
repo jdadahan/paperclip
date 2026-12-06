@@ -45,6 +45,9 @@ jobs:
       - name: Validate Dockerfile deps stage
         run: node ./scripts/check-docker-deps-stage.mjs
 
+      - name: Test Dockerfile deps stage checker
+        run: node --test ./scripts/check-docker-deps-stage.test.mjs
+
       - name: Reject git push in adapter/runtime code
         run: node ./scripts/check-no-git-push.mjs
 
@@ -180,6 +183,13 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Verify Docker entrypoint against disposable volumes
+        run: |
+          sh -n scripts/docker-entrypoint.sh
+          sh -n scripts/test-docker-entrypoint.sh
+          docker build --target base -t paperclip-entrypoint-qa .
+          sh scripts/test-docker-entrypoint.sh paperclip-entrypoint-qa
 
   verify_serialized_server:
     name: Verify serialized server suites (${{ matrix.shard_label }})
