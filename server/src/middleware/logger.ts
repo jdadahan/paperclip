@@ -29,7 +29,8 @@ const sharedOpts = {
 
 export const logger = pino({
   level: "debug",
-  redact: ["req.headers.authorization"],
+  // Request payloads and headers are not safe diagnostic data (auth bodies can contain credentials).
+  redact: ["req.headers", "res.headers", "req.url", "reqBody", "reqParams", "reqQuery"],
 }, pino.transport({
   targets: [
     {
@@ -56,40 +57,17 @@ export const httpLogger = pinoHttp({
     return "info";
   },
   customSuccessMessage(req, res) {
-    return `${req.method} ${req.url} ${res.statusCode}`;
+    return `${req.method} ${req.url?.split("?")[0]} ${res.statusCode}`;
   },
-  customErrorMessage(req, res, err) {
-    const ctx = (res as any).__errorContext;
-    const errMsg = ctx?.error?.message || err?.message || (res as any).err?.message || "unknown error";
-    return `${req.method} ${req.url} ${res.statusCode} — ${errMsg}`;
+  customErrorMessage(req, res) {
+    // Do not interpolate arbitrary error messages; they may reflect submitted secrets.
+    return `${req.method} ${req.url?.split("?")[0]} ${res.statusCode}`;
   },
   customProps(req, res) {
-    if (res.statusCode >= 400) {
-      const ctx = (res as any).__errorContext;
-      if (ctx) {
-        return {
-          errorContext: ctx.error,
-          reqBody: ctx.reqBody,
-          reqParams: ctx.reqParams,
-          reqQuery: ctx.reqQuery,
-        };
-      }
-      const props: Record<string, unknown> = {};
-      const { body, params, query } = req as any;
-      if (body && typeof body === "object" && Object.keys(body).length > 0) {
-        props.reqBody = body;
-      }
-      if (params && typeof params === "object" && Object.keys(params).length > 0) {
-        props.reqParams = params;
-      }
-      if (query && typeof query === "object" && Object.keys(query).length > 0) {
-        props.reqQuery = query;
-      }
-      if ((req as any).route?.path) {
-        props.routePath = (req as any).route.path;
-      }
-      return props;
-    }
-    return {};
+    if (res.statusCode < 400) return {};
+    // Both the raw request and __errorContext can carry passwords or bearer tokens.
+    // Keep the route template only, never the body, params, query or error payload.
+    const routePath = (req as any).route?.path;
+    return typeof routePath === "string" ? { routePath } : {};
   },
 });
