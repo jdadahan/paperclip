@@ -105,7 +105,9 @@ function globToRegExp(pattern) {
 function parseCopySources(depsStage) {
   const sources = [];
 
-  for (const rawLine of depsStage.split("\n")) {
+  // Dockerfile shell-form instructions may span physical lines via a backslash.
+  const logicalLines = depsStage.replace(/\\\r?\n/g, " ").split("\n");
+  for (const rawLine of logicalLines) {
     const line = rawLine.trim();
     if (!line.startsWith("COPY ")) continue;
 
