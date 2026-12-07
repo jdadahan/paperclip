@@ -29,7 +29,9 @@ async function closeDbClient(db: ReturnType<typeof createDb> | undefined) {
   await db?.$client?.end?.({ timeout: 0 });
 }
 
-async function createControlledGatewayServer() {
+async function createControlledGatewayServer(options?: {
+  beforeWaitResult?: (waitNumber: number) => Promise<void>;
+}) {
   const server = createServer();
   const wss = new WebSocketServer({ server });
   const agentPayloads: Array<Record<string, unknown>> = [];
@@ -102,9 +104,11 @@ async function createControlledGatewayServer() {
 
       if (frame.method === "agent.wait") {
         waitCount += 1;
-        if (waitCount === 1) {
+        const waitNumber = waitCount;
+        if (waitNumber === 1) {
           await firstWaitGate;
         }
+        await options?.beforeWaitResult?.(waitNumber);
         socket.send(
           JSON.stringify({
             type: "res",
@@ -470,10 +474,17 @@ describe("heartbeat comment wake batching", () => {
   }, 120_000);
 
   it("promotes deferred comment wakes with their comments after the active run is cancelled", async () => {
-    const gateway = await createControlledGatewayServer();
     const companyId = randomUUID();
     const agentId = randomUUID();
     const issueId = randomUUID();
+    const gateway = await createControlledGatewayServer({
+      beforeWaitResult: async (waitNumber) => {
+        if (waitNumber !== 2) return;
+        // Model a completed follow-up. Leaving the issue open also exercises
+        // successful-run handoff recovery, which can correctly create a third run.
+        await db.update(issues).set({ status: "done", completedAt: new Date() }).where(eq(issues.id, issueId));
+      },
+    });
     const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
     const heartbeat = heartbeatService(db);
 
