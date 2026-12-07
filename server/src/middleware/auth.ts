@@ -51,11 +51,9 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         let session: BetterAuthSessionResult | null = null;
         try {
           session = await opts.resolveSession(req);
-        } catch (err) {
-          logger.warn(
-            { err, method: req.method, url: req.originalUrl },
-            "Failed to resolve auth session from request headers",
-          );
+        } catch {
+          // Session resolver exceptions and raw URLs may contain credentials.
+          logger.warn({ method: req.method }, "Failed to resolve auth session from request headers");
         }
         if (session?.user?.id) {
           const userId = session.user.id;
