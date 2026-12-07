@@ -13,6 +13,7 @@ const mockAuthApi = vi.hoisted(() => ({
   getProfile: vi.fn(),
   updateProfile: vi.fn(),
   signOut: vi.fn(),
+  changePassword: vi.fn(),
 }));
 
 const mockAssetsApi = vi.hoisted(() => ({
@@ -130,4 +131,49 @@ describe("ProfileSettings", () => {
       root.unmount();
     });
   });
+  it("validates confirmation, clears secrets and never displays a rejected password", async () => {
+    const root = createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(<QueryClientProvider client={queryClient}><ProfileSettings /></QueryClientProvider>);
+    });
+    await flushReact();
+    await flushReact();
+    const setPassword = async (id: string, value: string) => {
+      const input = container.querySelector(`#${id}`) as HTMLInputElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const submit = async () => {
+      await act(async () => {
+        container.querySelector("#current-password")!.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await flushReact();
+    };
+    await setPassword("current-password", "synthetic-old-password");
+    await setPassword("new-password", "synthetic-new-password");
+    await setPassword("confirm-password", "does-not-match");
+    await submit();
+    expect(mockAuthApi.changePassword).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("New passwords do not match.");
+
+    mockAuthApi.changePassword.mockRejectedValueOnce(new Error("synthetic-new-password"));
+    await setPassword("confirm-password", "synthetic-new-password");
+    await submit();
+    expect(mockAuthApi.changePassword).toHaveBeenCalledWith({ currentPassword: "synthetic-old-password", newPassword: "synthetic-new-password" });
+    expect(container.textContent).not.toContain("synthetic-new-password");
+    for (const input of container.querySelectorAll<HTMLInputElement>('input[type="password"]')) expect(input.value).toBe("");
+
+    mockAuthApi.changePassword.mockResolvedValueOnce(undefined);
+    await setPassword("current-password", "synthetic-old-password");
+    await setPassword("new-password", "synthetic-new-password");
+    await setPassword("confirm-password", "synthetic-new-password");
+    await submit();
+    expect(container.textContent).toContain("Other sessions have been signed out.");
+    for (const input of container.querySelectorAll<HTMLInputElement>('input[type="password"]')) expect(input.value).toBe("");
+    await act(async () => root.unmount());
+  });
+
 });

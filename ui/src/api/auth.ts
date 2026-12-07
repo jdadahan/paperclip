@@ -109,6 +109,10 @@ export const authApi = {
     await authPost("/sign-in/email", input);
   },
 
+  changePassword: async (input: { currentPassword: string; newPassword: string }) => {
+    await authPost("/change-password", { ...input, revokeOtherSessions: true });
+  },
+
   signUpEmail: async (input: { name: string; email: string; password: string }) => {
     await authPost("/sign-up/email", input);
   },
