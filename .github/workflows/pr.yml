@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - codex/mission-00a-railway
+      - codex/mission-00a-http-log-redaction
 
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
@@ -138,6 +139,13 @@ jobs:
 
       - name: Run grouped general test suites
         run: pnpm test:run:general -- --group '${{ matrix.group }}'
+
+      - name: Require real PostgreSQL for parallel execution regression tests
+        if: matrix.group == 'general-server'
+        working-directory: server
+        env:
+          PAPERCLIP_REQUIRE_POSTGRES_TESTS: 'true'
+        run: pnpm exec vitest run src/__tests__/run-admission.test.ts src/__tests__/issue-blocking-graph-concurrency.test.ts src/__tests__/issue-dependency-wakeups-routes.test.ts src/__tests__/dashboard-service.test.ts --config vitest.config.ts
 
   verify:
     # Preserve the legacy required-check name while the underlying work runs in parallel.

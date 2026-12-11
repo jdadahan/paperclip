@@ -1,0 +1,28 @@
+
+ RUN  v3.2.4 /Users/jeremy/Documents/Codex/2026-12-11/new-chat-9/paperclip/server
+
+ ✓ src/__tests__/issue-execution-policy.test.ts (50 tests) 15ms
+stderr | src/__tests__/heartbeat-retry-scheduling.test.ts
+Skipping embedded Postgres heartbeat retry scheduling tests on this host: listen EPERM: operation not permitted 127.0.0.1
+
+ ↓ src/__tests__/heartbeat-retry-scheduling.test.ts (19 tests | 19 skipped)
+ ✓ src/__tests__/worktree-config.test.ts (9 tests) 22ms
+ ✓ src/__tests__/heartbeat-start-lock.test.ts (1 test) 6ms
+stderr | src/__tests__/run-admission.test.ts
+Postgres admission tests unavailable: listen EPERM: operation not permitted 127.0.0.1
+
+ ✓ src/__tests__/run-admission.test.ts (15 tests | 6 skipped) 4ms
+stderr | src/__tests__/dashboard-service.test.ts
+Skipping embedded Postgres dashboard service tests on this host: listen EPERM: operation not permitted 127.0.0.1
+
+ ✓ src/__tests__/dashboard-service.test.ts (2 tests | 1 skipped) 2ms
+stderr | src/__tests__/issue-blocking-graph-concurrency.test.ts
+Blocking graph concurrency tests skipped: listen EPERM: operation not permitted 127.0.0.1
+
+ ↓ src/__tests__/issue-blocking-graph-concurrency.test.ts (3 tests | 3 skipped)
+
+ Test Files  5 passed | 2 skipped (7)
+      Tests  70 passed | 29 skipped (99)
+   Start at  18:31:28
+   Duration  5.94s (transform 1.74s, setup 380ms, collect 4.07s, tests 48ms, environment 1ms, prepare 346ms)
+

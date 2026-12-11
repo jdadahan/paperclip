@@ -152,6 +152,7 @@ import {
 import { recoveryService } from "./recovery/service.js";
 import { productivityReviewService } from "./productivity-review.js";
 import { withAgentStartLock } from "./agent-start-lock.js";
+import { admitQueuedRun, continuousDispatchCompanyIds, continuousDispatchEnabled, resolveGlobalRunLimit } from "./run-admission.js";
 import {
   redactCurrentUserText,
   redactCurrentUserValue,
@@ -1045,6 +1046,10 @@ interface WakeupOptions {
   requestedByActorType?: "user" | "agent" | "system";
   requestedByActorId?: string | null;
   contextSnapshot?: Record<string, unknown>;
+  /** Internal refill: atomically reject an already attempted or reassigned issue. */
+  initialAssignedTodoOnly?: boolean;
+  /** Internal refill queues the complete candidate set before priority admission. */
+  deferStart?: boolean;
 }
 
 type UsageTotals = {
@@ -6106,16 +6111,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     }
 
     const claimedAt = new Date();
-    const claimed = await db
-      .update(heartbeatRuns)
-      .set({
-        status: "running",
-        startedAt: run.startedAt ?? claimedAt,
-        updatedAt: claimedAt,
-      })
-      .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, "queued")))
-      .returning()
-      .then((rows) => rows[0] ?? null);
+    const claimed = await admitQueuedRun(db, run, claimedAt);
     if (!claimed) return null;
 
     publishLiveEvent({
@@ -6456,7 +6452,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         lastHeartbeatAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(agents.id, agentId))
+      .where(and(eq(agents.id, agentId), notInArray(agents.status, ["paused", "terminated", "pending_approval"])))
       .returning()
       .then((rows) => rows[0] ?? null);
 
@@ -6826,7 +6822,58 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     return { reaped: reaped.length, runIds: reaped };
   }
 
+  async function enqueueUnstartedAssignedTodoIssues() {
+    const candidates = await db.select().from(issues).where(and(
+      inArray(issues.companyId, continuousDispatchCompanyIds()),
+      eq(issues.status, "todo"), isNull(issues.assigneeUserId),
+      sql`${issues.assigneeAgentId} is not null`,
+      sql`not exists (select 1 from ${heartbeatRuns} where
+        ${heartbeatRuns.companyId} = ${issues.companyId}
+        and ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issues.id}::text)`,
+    ));
+    candidates.sort((a, b) => issueRunPriorityRank(a.priority) - issueRunPriorityRank(b.priority)
+      || a.createdAt.getTime() - b.createdAt.getTime());
+    for (const issue of candidates) {
+      const agent = await getAgent(issue.assigneeAgentId!);
+      if (!agent || agent.companyId !== issue.companyId || !parseHeartbeatPolicy(agent).wakeOnDemand
+        || ["paused", "terminated", "pending_approval"].includes(agent.status)) continue;
+      if (await budgets.getInvocationBlock(issue.companyId, agent.id, {
+        issueId: issue.id, projectId: issue.projectId,
+      })) continue;
+      const readiness = await issuesSvc.getDependencyReadiness(issue.id);
+      if (!readiness.isDependencyReady) continue;
+      try {
+        await enqueueWakeup(agent.id, {
+          source: "assignment", triggerDetail: "system", reason: "continuous_assigned_todo",
+          idempotencyKey: `continuous-initial:${issue.id}`,
+          requestedByActorType: "system", requestedByActorId: "continuous_dispatch",
+          payload: { issueId: issue.id }, contextSnapshot: { issueId: issue.id, projectId: issue.projectId },
+          initialAssignedTodoOnly: true, deferStart: true,
+        });
+      } catch (err) {
+        // A paused/budget-blocked department must not prevent other eligible work.
+        // No new retry is generated here; normal recovery owns attempted issues.
+        logger.warn({ err, issueId: issue.id }, "continuous dispatch could not queue assigned issue");
+      }
+    }
+  }
+
   async function resumeQueuedRuns() {
+    if (continuousDispatchEnabled()) await enqueueUnstartedAssignedTodoIssues();
+    if (resolveGlobalRunLimit() !== null) {
+      const queued = await db.select().from(heartbeatRuns)
+        .where(eq(heartbeatRuns.status, "queued"));
+      const issueIds = [...new Set(queued.map((run) => issueIdFromRunContext(run.contextSnapshot))
+        .filter((id): id is string => Boolean(id && isUuidLike(id))))];
+      const priorities = issueIds.length ? await db.select({ id: issues.id, priority: issues.priority })
+        .from(issues).where(inArray(issues.id, issueIds)) : [];
+      const rank = new Map(priorities.map((issue) => [issue.id, issueRunPriorityRank(issue.priority)]));
+      queued.sort((a, b) => (rank.get(issueIdFromRunContext(a.contextSnapshot) ?? "") ?? 4)
+        - (rank.get(issueIdFromRunContext(b.contextSnapshot) ?? "") ?? 4)
+        || a.createdAt.getTime() - b.createdAt.getTime());
+      for (const run of queued) await startNextQueuedRunForAgent(run.agentId, run.id);
+      return;
+    }
     const queuedRuns = await db
       .select({ agentId: heartbeatRuns.agentId })
       .from(heartbeatRuns)
@@ -6940,7 +6987,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     }
   }
 
-  async function startNextQueuedRunForAgent(agentId: string) {
+  async function startNextQueuedRunForAgent(
+    agentId: string, onlyRunId?: string,
+  ): Promise<Array<typeof heartbeatRuns.$inferSelect>> {
+    // Every event entry point (assignment, dependency, retry, completion) uses
+    // the same global ordering. onlyRunId is the arbitrator's non-recursive path.
+    if (!onlyRunId && resolveGlobalRunLimit() !== null) {
+      await resumeQueuedRuns();
+      return [];
+    }
     return withAgentStartLock(agentId, async () => {
       const agent = await getAgent(agentId);
       if (!agent) return [];
@@ -6955,7 +7010,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const queuedRuns = await db
         .select()
         .from(heartbeatRuns)
-        .where(and(eq(heartbeatRuns.agentId, agentId), eq(heartbeatRuns.status, "queued")))
+        .where(and(eq(heartbeatRuns.agentId, agentId), eq(heartbeatRuns.status, "queued"),
+          onlyRunId ? eq(heartbeatRuns.id, onlyRunId) : undefined))
         .orderBy(asc(heartbeatRuns.createdAt));
       if (queuedRuns.length === 0) return [];
 
@@ -7830,9 +7886,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const runningAgent = await db
         .update(agents)
         .set({ status: "running", updatedAt: new Date() })
-        .where(eq(agents.id, agent.id))
+        .where(and(eq(agents.id, agent.id), notInArray(agents.status, ["paused", "terminated", "pending_approval"])))
         .returning()
         .then((rows) => rows[0] ?? null);
+
+      if (!runningAgent) {
+        await cancelRunInternal(run.id, "Agent was paused before adapter execution");
+        return;
+      }
 
       if (runningAgent) {
         publishLiveEvent({
@@ -8031,6 +8092,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
       let adapterResult: Awaited<ReturnType<typeof adapter.execute>>;
       try {
+        const latestBeforeSpawn = await getRun(run.id);
+        const invocationBlock = await budgets.getInvocationBlock(run.companyId, run.agentId, {
+          issueId, projectId: readNonEmptyString(context.projectId),
+        });
+        const agentBeforeSpawn = await getAgent(run.agentId);
+        if (latestBeforeSpawn?.status !== "running" || invocationBlock
+          || !agentBeforeSpawn || ["paused", "terminated", "pending_approval"].includes(agentBeforeSpawn.status)) {
+          await cancelRunInternal(run.id, invocationBlock?.reason ?? "Run stopped before adapter execution");
+          return;
+        }
         adapterResult = await adapter.execute({
           runId: run.id,
           agent,
@@ -8045,14 +8116,35 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           onLog,
           onMeta: onAdapterMeta,
           onSpawn: async (meta) => {
-            await persistRunProcessMetadata(run.id, {
-              pid: meta.pid,
-              processGroupId:
-                "processGroupId" in meta && typeof meta.processGroupId === "number"
-                  ? meta.processGroupId
-                  : null,
-              startedAt: meta.startedAt,
-            });
+            // Adapter callbacks may swallow exceptions. Fail closed ourselves:
+            // inability to persist/check control-plane state must stop the child.
+            let stopSpawnedProcess = true;
+            try {
+              await persistRunProcessMetadata(run.id, {
+                pid: meta.pid,
+                processGroupId:
+                  "processGroupId" in meta && typeof meta.processGroupId === "number"
+                    ? meta.processGroupId
+                    : null,
+                startedAt: meta.startedAt,
+              });
+              const spawnedRun = await getRun(run.id);
+              const spawnedAgent = await getAgent(run.agentId);
+              stopSpawnedProcess = spawnedRun?.status !== "running" || !spawnedAgent
+                || ["paused", "terminated", "pending_approval"].includes(spawnedAgent.status)
+                || Boolean(await budgets.getInvocationBlock(run.companyId, run.agentId, {
+                  issueId, projectId: readNonEmptyString(context.projectId),
+                }));
+            } catch {
+              logger.error({ runId: run.id, agentId: run.agentId },
+                "Spawn authorization check failed; terminating child");
+            }
+            if (stopSpawnedProcess) {
+              await terminateHeartbeatRunProcess({
+                pid: meta.pid,
+                processGroupId: "processGroupId" in meta && typeof meta.processGroupId === "number" ? meta.processGroupId : null,
+              });
+            }
           },
           authToken: authToken ?? undefined,
         });
@@ -8533,7 +8625,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           });
           await releaseRuntimeServicesForRun(run.id).catch(() => undefined);
           activeRunExecutions.delete(run.id);
-          await startNextQueuedRunForAgent(run.agentId);
+          // A released global slot can belong to another department. Revisit
+          // the durable queue, not only the agent whose execution just ended.
+          if (resolveGlobalRunLimit() !== null) await resumeQueuedRuns();
+          else await startNextQueuedRunForAgent(run.agentId);
         }
   }
 
@@ -9173,6 +9268,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             companyId: issues.companyId,
             status: issues.status,
             assigneeAgentId: issues.assigneeAgentId,
+            assigneeUserId: issues.assigneeUserId,
             executionRunId: issues.executionRunId,
             executionAgentNameKey: issues.executionAgentNameKey,
           })
@@ -9195,6 +9291,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             finishedAt: new Date(),
           });
           return { kind: "skipped" as const };
+        }
+
+        if (opts.initialAssignedTodoOnly) {
+          if (issue.status !== "todo" || issue.assigneeAgentId !== agentId || issue.assigneeUserId) {
+            return { kind: "skipped" as const };
+          }
+          // The issue row lock spans this check and the insertion below. Concurrent
+          // refills cannot generate a deferred duplicate or repeat completed work.
+          const previous = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
+            eq(heartbeatRuns.companyId, agent.companyId),
+            sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
+          )).limit(1);
+          if (previous.length > 0) return { kind: "skipped" as const };
         }
 
         const cancelStaleScheduledRetry = async (scheduledRun: typeof heartbeatRuns.$inferSelect) => {
@@ -9563,7 +9672,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
       if (outcome.kind === "deferred" || outcome.kind === "skipped") return null;
       if (outcome.kind === "coalesced") {
-        await startNextQueuedRunForAgent(agent.id);
+        if (!opts.deferStart) await startNextQueuedRunForAgent(agent.id);
         return outcome.run;
       }
 
@@ -9580,7 +9689,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         },
       });
 
-      await startNextQueuedRunForAgent(agent.id);
+      if (!opts.deferStart) await startNextQueuedRunForAgent(agent.id);
       return newRun;
     }
 

@@ -105,6 +105,10 @@ describeEmbeddedPostgres("dashboard service", () => {
     ]);
 
     await db.insert(heartbeatRuns).values([
+      ...Array.from({ length: 2 }, () => ({
+        id: randomUUID(), companyId, agentId, invocationSource: "assignment", status: "running", createdAt: today,
+      })),
+      { id: randomUUID(), companyId, agentId, invocationSource: "assignment", status: "queued", createdAt: today },
       ...Array.from({ length: 105 }, () => ({
         id: randomUUID(),
         companyId,
@@ -149,6 +153,11 @@ describeEmbeddedPostgres("dashboard service", () => {
 
     const summary = await dashboardService(db).summary(companyId);
 
+    expect(summary.execution.running).toBe(2);
+    expect(summary.execution.queued).toBe(1);
+    expect(summary.execution.agents).toHaveLength(1);
+    expect(summary.execution.agents[0]).toMatchObject({ id: agentId, running: 2, queued: 1 });
+
     expect(summary.runActivity).toHaveLength(14);
     const todayBucket = summary.runActivity.find((bucket) => bucket.date === utcDateKey(today));
     const weekAgoBucket = summary.runActivity.find((bucket) => bucket.date === utcDateKey(weekAgo));
@@ -156,8 +165,8 @@ describeEmbeddedPostgres("dashboard service", () => {
     expect(todayBucket).toMatchObject({
       succeeded: 105,
       failed: 0,
-      other: 0,
-      total: 105,
+      other: 3,
+      total: 108,
     });
     expect(weekAgoBucket).toMatchObject({
       succeeded: 0,
