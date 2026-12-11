@@ -68,7 +68,7 @@ export async function admitQueuedRun(
     if (Number(counts.agent) >= agentLimit || (globalLimit !== null && Number(counts.global) >= globalLimit)) return null;
     const [claimed] = await tx.update(heartbeatRuns).set({
       status: "running",
-      startedAt: sql`coalesce(${heartbeatRuns.startedAt}, ${now})`,
+      startedAt: sql`coalesce(${heartbeatRuns.startedAt}, ${now.toISOString()}::timestamptz)`,
       updatedAt: now,
     }).where(and(
       eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.companyId, run.companyId),
