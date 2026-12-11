@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { companies, createDb, issues } from "@paperclipai/db";
+import { companies, createDb, documents, issues } from "@paperclipai/db";
+import { eq } from "drizzle-orm";
 import { documentService } from "../services/documents.js";
 import { commandCenterService } from "../services/command-center.js";
 import { chiefOfStaffSyncService, dueServerSlot, mergeServerReport } from "../services/chief-of-staff-sync.js";
@@ -41,6 +42,17 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(next?.latestRevisionNumber).toBe(1);
     expect((await commandCenterService(db).snapshot(companyId)).missions[0].status).toBe("blocked");
     expect((await commandCenterService(db).snapshot(companyId)).reports).toHaveLength(2);
+  });
+  it("rolls back the report if checkpoint persistence fails, then retries the same slot", async () => {
+    const docs = documentService(db);
+    const state = await docs.getIssueDocumentByKey(issueId, "chief-of-staff-server-state");
+    const before = await docs.getIssueDocumentByKey(issueId, "ceo-report-2026-12-12");
+    await db.update(documents).set({ lockedAt: new Date() }).where(eq(documents.id, state!.id));
+    await expect(chiefOfStaffSyncService(db).tick(new Date("2026-12-12T01:00:00+04:00"))).rejects.toThrow();
+    expect((await docs.getIssueDocumentByKey(issueId, before!.key))?.latestRevisionId).toBe(before!.latestRevisionId);
+    await db.update(documents).set({ lockedAt: null }).where(eq(documents.id, state!.id));
+    expect(await chiefOfStaffSyncService(db).tick(new Date("2026-12-12T01:00:00+04:00"))).toHaveLength(1);
+    expect((await docs.getIssueDocumentByKey(issueId, before!.key))?.latestRevisionNumber).toBe(2);
   });
   it("honors pause and rejects a second reporting owner", async () => {
     const docs = documentService(db), config = await docs.getIssueDocumentByKey(issueId, "chief-of-staff-server-sync");
