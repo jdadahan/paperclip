@@ -36,3 +36,9 @@ describe("company routes", () => {
     expect(toCompanyRelativePath("/PAP/search?q=foo")).toBe("/search?q=foo");
   });
 });
+
+it("scopes the Command Center entry point to the selected company", () => {
+  expect(applyCompanyPrefix("/command-center", "SOO")).toBe("/SOO/command-center");
+  expect(toCompanyRelativePath("/SOO/command-center")).toBe("/command-center");
+  expect(extractCompanyPrefixFromPath("/command-center")).toBeNull();
+});

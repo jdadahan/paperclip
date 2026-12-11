@@ -1050,3 +1050,14 @@ Export/import behavior in V1:
 - import supports collision strategies: `rename`, `skip`, `replace`
 - import supports preview (dry-run) before apply
 - GitHub imports warn on unpinned refs instead of blocking
+
+## Optional board projection: Chief of Staff Command Center (candidate, 2026-12-11)
+
+The company-scoped Command Center is a read projection of existing issues, projects,
+runs, work products, review decisions, approvals, routine triggers and finance records.
+Supplemental calendar/outcome data uses versioned native issue documents; external
+schedule observations are timestamped and do not execute or duplicate schedules.
+Native ownership, checkout, dependency, approval and budget invariants remain in force.
+See `doc/plans/2026-12-11-chief-of-staff-command-center.md` for the contract, validation
+and deployment limitations. This optional surface does not certify business completion
+or autonomous runtime operation.

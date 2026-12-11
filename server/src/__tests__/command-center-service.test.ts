@@ -1,0 +1,48 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { agents, companies, createDb, documents, financeEvents, heartbeatRuns, issueDocuments, issueExecutionDecisions, issues, issueWorkProducts } from "@paperclipai/db";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { commandCenterService, parseCommandDocument } from "../services/command-center.js";
+const support = await getEmbeddedPostgresTestSupport();
+if (!support.supported) console.warn(`Command Center PostgreSQL unavailable: ${support.reason}`);
+it("reads JSON issue documents with and without markdown fences", () => {
+  expect(parseCommandDocument('```json\n{"version":1}\n```')).toEqual({ version: 1 });
+  expect(() => parseCommandDocument('not json')).toThrow();
+});
+(support.supported ? describe : describe.skip)("Command Center on real PostgreSQL", () => {
+  let temp: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
+  let db: ReturnType<typeof createDb>;
+  beforeAll(async () => { temp = await startEmbeddedPostgresTestDatabase("chief-center-"); db = createDb(temp.connectionString); }, 30_000);
+  afterAll(async () => { await temp?.cleanup(); });
+  it("keeps company boundaries, rejects self-review, preserves missing costs and deduplicates external schedules", async () => {
+    const [companyId, other, executor, reviewer, issueId, foreignIssue, runId, productId, docId, registryId, registry2] = Array.from({ length: 11 }, () => randomUUID());
+    const now = new Date("2026-12-11T21:00:00+04:00");
+    await db.insert(companies).values([{ id: companyId, name: "SOONOS", issuePrefix: "COS" }, { id: other, name: "Other", issuePrefix: "OTHER" }]);
+    await db.insert(agents).values([{ id: executor, companyId, name: "CTO" }, { id: reviewer, companyId, name: "QA" }]);
+    await db.insert(issues).values([{ id: issueId, companyId, title: "Mission", status: "done", assigneeAgentId: executor }, { id: foreignIssue, companyId: other, title: "Private foreign mission" }]);
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId: executor, status: "running", createdAt: now, contextSnapshot: { issueId } });
+    await db.insert(issueWorkProducts).values({ id: productId, companyId, issueId, title: "PR", type: "pull_request", provider: "github", status: "ready", createdByRunId: runId, updatedAt: now });
+    await db.insert(issueExecutionDecisions).values({ companyId, issueId, stageId: randomUUID(), stageType: "review", actorAgentId: executor, outcome: "approved", body: "Self review", createdAt: new Date(now.getTime()+1000) });
+    await db.insert(financeEvents).values([{ companyId, direction: "debit", eventKind: "other", biller: "test", amountCents: 200, currency: "USD", occurredAt: now }, { companyId: other, direction: "credit", eventKind: "other", biller: "test", amountCents: 99999, currency: "USD", occurredAt: now }, { companyId, direction: "debit", eventKind: "other", biller: "test", amountCents: 300, currency: "EUR", occurredAt: now }]);
+    const registry = JSON.stringify({ version: 1, observedAt: now.toISOString(), automations: [{ id: "existing-chief", title: "Chief", source: "Work", url: "https://chatgpt.com", status: "active", cadence: "Hourly", lastRunAt: null, nextRunAt: null, lastResult: null }] });
+    await db.insert(documents).values([{ id: docId, companyId, latestBody: '{"version":1,"dueAt":"not a date"}' }, { id: registryId, companyId, latestBody: registry }, { id: registry2, companyId, latestBody: registry }]);
+    await db.insert(issueDocuments).values([{ companyId, issueId, documentId: docId, key: "chief-of-staff" }, { companyId, issueId, documentId: registryId, key: "chief-of-staff-registry" }, { companyId, issueId: foreignIssue, documentId: registry2, key: "chief-of-staff-registry" }]);
+    const service = commandCenterService(db);
+    const first = await service.snapshot(companyId, now);
+    expect(first.missions.map(m => m.id)).toEqual([issueId]);
+    expect(first.runs.map(r => r.id)).toEqual([runId]);
+    expect(first.missions[0].quality).toBe("evidence_attached");
+    expect(first.missions[0].planning).toBeNull();
+    expect(first.warnings.some(w => w.includes("calendrier invalide"))).toBe(true);
+    expect(first.automations).toHaveLength(1);
+    expect(first.costCoverage).toEqual({ runsToday: 1, runsWithCostEvents: 0 });
+    expect(first.finance.find(f => f.currency === "USD")?.debitCents).toBe(200);
+    expect(first.finance.find(f => f.currency === "USD")?.creditCents).toBe(0);
+    expect(first.finance.find(f => f.currency === "EUR")?.debitCents).toBe(300);
+    await db.insert(issueExecutionDecisions).values({ companyId, issueId, stageId: randomUUID(), stageType: "review", actorAgentId: reviewer, outcome: "approved", body: "Independent", createdAt: new Date(now.getTime()+2000) });
+    expect((await service.snapshot(companyId, now)).missions[0].quality).toBe("evidence_and_independent_review");
+    await db.insert(issueExecutionDecisions).values({ companyId, issueId, stageId: randomUUID(), stageType: "review", actorAgentId: reviewer, outcome: "changes_requested", body: "Needs correction", createdAt: new Date(now.getTime()+3000) });
+    expect((await service.snapshot(companyId, now)).missions[0].quality).toBe("evidence_attached");
+  });
+  it("does not turn an unknown company into an empty success", async () => { await expect(commandCenterService(db).snapshot(randomUUID())).rejects.toThrow("Company not found"); });
+});

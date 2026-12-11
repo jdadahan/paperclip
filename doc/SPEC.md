@@ -531,3 +531,11 @@ Things Paperclip explicitly does **not** do:
 7. **Atomic ownership.** Single assignee per task. Atomic checkout prevents conflicts.
 8. **Progressive deployment.** Trivial to start local, straightforward to scale to hosted.
 9. **Extensible core.** Clean boundaries so plugins can add capabilities (Adapters, knowledge base, revenue tracking) without modifying core.
+
+## Chief of Staff board projection (candidate, 2026-12-11)
+
+An optional company-scoped Command Center combines native calendars, work status,
+blockers, CEO actions, execution evidence, automations and finance without introducing
+another execution plane. Planning and daily reports stay attached to existing issue
+documents. See `doc/plans/2026-12-11-chief-of-staff-command-center.md`; the V1 invariants
+and native governance controls continue to apply.

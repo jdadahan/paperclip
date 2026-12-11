@@ -1248,3 +1248,5 @@ export type {
   EnvironmentProviderCapability,
   EnvironmentSupportStatus,
 } from "./environment-support.js";
+
+export * from "./command-center.js";
