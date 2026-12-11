@@ -137,8 +137,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run grouped general test suites
-        run: pnpm test:run:general -- --group '${{ matrix.group }}'
+      - name: Prepare parallel execution test dependencies
+        if: matrix.group == 'general-server'
+        run: pnpm --filter @paperclipai/plugin-sdk ensure-build-deps
 
       - name: Require real PostgreSQL for parallel execution regression tests
         if: matrix.group == 'general-server'
@@ -146,6 +147,9 @@ jobs:
         env:
           PAPERCLIP_REQUIRE_POSTGRES_TESTS: 'true'
         run: pnpm exec vitest run src/__tests__/run-admission.test.ts src/__tests__/issue-blocking-graph-concurrency.test.ts src/__tests__/issue-dependency-wakeups-routes.test.ts src/__tests__/dashboard-service.test.ts --config vitest.config.ts
+
+      - name: Run grouped general test suites
+        run: pnpm test:run:general -- --group '${{ matrix.group }}'
 
   verify:
     # Preserve the legacy required-check name while the underlying work runs in parallel.

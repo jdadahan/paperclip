@@ -4818,8 +4818,11 @@ export function issueRoutes(
           .map((relation) => relation.id)
           .filter((blockerId) => !remainingIds.has(blockerId));
         if (removedBlockerIssueIds.length > 0) {
-          const readiness = await svc.getDependencyReadiness(issue.id);
-          if (readiness.isDependencyReady) {
+          const readiness = await svc.getDependencyReadiness(issue.id).catch((err) => {
+            logger.warn({ err, issueId: issue.id }, "failed to evaluate dependency readiness after blocker removal");
+            return null;
+          });
+          if (readiness?.isDependencyReady) {
             addWakeup(issue.assigneeAgentId, {
               source: "automation",
               triggerDetail: "system",
