@@ -137,8 +137,12 @@ describePostgres("transactional run admission (real PostgreSQL connections)", ()
     });
     const fresh = newIssue("todo");
     const attempted = newIssue("todo");
-    await db.insert(issues).values([fresh, attempted, newIssue("blocked"), newIssue("todo", foreign.companyId, foreign.rows[0].agentId)]);
-    await db.insert(heartbeatRuns).values({ companyId, agentId: rows[0].agentId, status: "succeeded", contextSnapshot: { issueId: attempted.id } });
+    const legacyAttempted = newIssue("todo");
+    await db.insert(issues).values([fresh, attempted, legacyAttempted, newIssue("blocked"), newIssue("todo", foreign.companyId, foreign.rows[0].agentId)]);
+    await db.insert(heartbeatRuns).values([
+      { companyId, agentId: rows[0].agentId, status: "succeeded", contextSnapshot: { issueId: attempted.id } },
+      { companyId, agentId: rows[0].agentId, status: "succeeded", contextSnapshot: { taskId: legacyAttempted.id } },
+    ]);
     vi.stubEnv("PAPERCLIP_MAX_CONCURRENT_RUNS", "1");
     vi.stubEnv("PAPERCLIP_CONTINUOUS_DISPATCH", "true");
     vi.stubEnv("PAPERCLIP_CONTINUOUS_COMPANY_IDS", companyId);

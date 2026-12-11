@@ -6829,7 +6829,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       sql`${issues.assigneeAgentId} is not null`,
       sql`not exists (select 1 from ${heartbeatRuns} where
         ${heartbeatRuns.companyId} = ${issues.companyId}
-        and ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issues.id}::text)`,
+        and (
+          ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issues.id}::text
+          or ${heartbeatRuns.contextSnapshot} ->> 'taskId' = ${issues.id}::text
+        ))`,
     ));
     candidates.sort((a, b) => issueRunPriorityRank(a.priority) - issueRunPriorityRank(b.priority)
       || a.createdAt.getTime() - b.createdAt.getTime());
@@ -9301,7 +9304,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           // refills cannot generate a deferred duplicate or repeat completed work.
           const previous = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
             eq(heartbeatRuns.companyId, agent.companyId),
-            sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
+            sql`(
+              ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}
+              or ${heartbeatRuns.contextSnapshot} ->> 'taskId' = ${issue.id}
+            )`,
           )).limit(1);
           if (previous.length > 0) return { kind: "skipped" as const };
         }
