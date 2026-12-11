@@ -26,6 +26,7 @@ import {
 } from "@paperclipai/db";
 import detectPort from "detect-port";
 import { createApp } from "./app.js";
+import { chiefOfStaffSyncService } from "./services/chief-of-staff-sync.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
@@ -716,6 +717,23 @@ export async function startServer(): Promise<StartedServer> {
       logger.error({ err }, "startup reconciliation of cloud upstream runs failed");
     });
   
+  // Reconcile the existing reporting schedule independently of agent execution gates.
+  // With no explicit issue-document configuration this worker performs no writes.
+  const chiefSync = chiefOfStaffSyncService(db as any);
+  let chiefSyncBusy = false;
+  const reconcileChiefReport = async () => {
+    if (chiefSyncBusy) return;
+    chiefSyncBusy = true;
+    try {
+      const receipts = await chiefSync.tick();
+      if (receipts.length) logger.info({ receipts }, "chief-of-staff server report synchronized");
+    } catch (err) {
+      logger.error({ err }, "chief-of-staff server report synchronization failed");
+    } finally { chiefSyncBusy = false; }
+  };
+  const chiefSyncTimer = setInterval(() => { void reconcileChiefReport(); }, 60_000);
+  chiefSyncTimer.unref();
+
   if (config.heartbeatSchedulerEnabled) {
     const heartbeat = heartbeatService(db as any, { pluginWorkerManager });
     const routines = routineService(db as any, { pluginWorkerManager });
