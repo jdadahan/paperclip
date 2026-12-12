@@ -3510,6 +3510,13 @@ export function issueService(db: Db) {
     return empty;
   }
 
+  async function lockBlockingGraph(companyId: string, tx: any) {
+    // Endpoint row locks cannot protect a DAG: concurrent edges with disjoint
+    // endpoints can close a cycle through existing paths. Serialize graph edits
+    // per company, before taking issue row locks, and hold until commit/rollback.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`paperclip:issue-blockers:${companyId}`}, 0))`);
+  }
+
   async function assertNoBlockingCycles(
     companyId: string,
     issueId: string,
@@ -4321,16 +4328,20 @@ export function issueService(db: Db) {
       });
 
       if (blockParentUntilDone) {
-        const existingBlockers = await db
-          .select({ blockerIssueId: issueRelations.issueId })
-          .from(issueRelations)
-          .where(and(eq(issueRelations.companyId, parent.companyId), eq(issueRelations.relatedIssueId, parent.id), eq(issueRelations.type, "blocks")));
-        await syncBlockedByIssueIds(
-          parent.id,
-          parent.companyId,
-          [...new Set([...existingBlockers.map((row) => row.blockerIssueId), child.id])],
-          { agentId: actorAgentId ?? null, userId: actorUserId ?? null },
-        );
+        await db.transaction(async (tx) => {
+          await lockBlockingGraph(parent.companyId, tx);
+          const existingBlockers = await tx
+            .select({ blockerIssueId: issueRelations.issueId })
+            .from(issueRelations)
+            .where(and(eq(issueRelations.companyId, parent.companyId), eq(issueRelations.relatedIssueId, parent.id), eq(issueRelations.type, "blocks")));
+          await syncBlockedByIssueIds(
+            parent.id,
+            parent.companyId,
+            [...new Set([...existingBlockers.map((row) => row.blockerIssueId), child.id])],
+            { agentId: actorAgentId ?? null, userId: actorUserId ?? null },
+            tx,
+          );
+        });
       }
 
       return {
@@ -4640,6 +4651,7 @@ export function issueService(db: Db) {
         throw unprocessable("in_progress issues require an assignee");
       }
       return db.transaction(async (tx) => {
+        if (blockedByIssueIds !== undefined) await lockBlockingGraph(companyId, tx);
         const defaultCompanyGoal = await getDefaultCompanyGoal(tx, companyId);
         const projectGoalId = await getProjectDefaultGoalId(tx, companyId, issueData.projectId);
         let projectWorkspaceId = issueData.projectWorkspaceId ?? null;
@@ -4960,6 +4972,13 @@ export function issueService(db: Db) {
       }
 
       const runUpdate = async (tx: any) => {
+        const removesRecoveryBlocker =
+          (issueData.status === "done" || issueData.status === "cancelled") &&
+          existing.status !== issueData.status &&
+          existing.originKind === RECOVERY_ORIGIN_KINDS.issueGraphLivenessEscalation;
+        if (blockedByIssueIds !== undefined || removesRecoveryBlocker) {
+          await lockBlockingGraph(existing.companyId, tx);
+        }
         const defaultCompanyGoal = await getDefaultCompanyGoal(tx, existing.companyId);
         const [currentProjectGoalId, nextProjectGoalId] = await Promise.all([
           getProjectDefaultGoalId(tx, existing.companyId, existing.projectId),

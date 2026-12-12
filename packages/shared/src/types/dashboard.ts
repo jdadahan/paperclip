@@ -8,6 +8,16 @@ export interface DashboardRunActivityDay {
 
 export interface DashboardSummary {
   companyId: string;
+  execution?: {
+    running: number;
+    queued: number;
+    globalLimit: number | null;
+    companyStatus: string;
+    agents: Array<{
+      id: string; name: string; status: string; capacity: number;
+      running: number; queued: number; retrying: number; availableSlots: number;
+    }>;
+  };
   agents: {
     active: number;
     running: number;

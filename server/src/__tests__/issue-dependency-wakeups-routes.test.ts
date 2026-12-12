@@ -10,6 +10,7 @@ const mockIssueService = vi.hoisted(() => ({
   getComment: vi.fn(),
   getCommentCursor: vi.fn(),
   getRelationSummaries: vi.fn(),
+  getDependencyReadiness: vi.fn(),
   update: vi.fn(),
   listWakeableBlockedDependents: vi.fn(),
   getWakeableParentAfterChildCompletion: vi.fn(),
@@ -122,8 +123,51 @@ describe("issue dependency wakeups in issue routes", () => {
       latestCommentAt: null,
     });
     mockIssueService.getRelationSummaries.mockResolvedValue({ blockedBy: [], blocks: [] });
+    mockIssueService.getDependencyReadiness.mockResolvedValue({ isDependencyReady: true, blockerIssueIds: [] });
     mockIssueService.listWakeableBlockedDependents.mockResolvedValue([]);
     mockIssueService.getWakeableParentAfterChildCompletion.mockResolvedValue(null);
+  });
+
+  it.each([
+    { status: "blocked", ready: true, failRead: false, expectWake: true },
+    { status: "todo", ready: true, failRead: false, expectWake: true },
+    { status: "blocked", ready: false, failRead: false, expectWake: false },
+    { status: "blocked", ready: true, failRead: true, expectWake: false },
+    { status: "backlog", ready: true, failRead: false, expectWake: false },
+    { status: "in_review", ready: true, failRead: false, expectWake: false },
+  ])("handles blocker removal for $status with readiness $ready and failed lookup $failRead", async ({ status, ready, failRead, expectWake }) => {
+    const issue = {
+      id: "issue-1", companyId: "company-1", identifier: "PAP-100", title: "Dependent",
+      description: null, status, priority: "medium", parentId: null,
+      assigneeAgentId: "agent-1", assigneeUserId: null, createdByAgentId: null,
+      createdByUserId: null, executionWorkspaceId: null, labels: [], labelIds: [],
+    };
+    mockIssueService.getById.mockResolvedValue(issue);
+    mockIssueService.update.mockResolvedValue(issue);
+    const blockerId = "00000000-0000-4000-8000-000000000001";
+    mockIssueService.getRelationSummaries
+      .mockResolvedValueOnce({ blockedBy: [{ id: blockerId, title: "Blocker", status: "cancelled" }], blocks: [] })
+      .mockResolvedValue({ blockedBy: [], blocks: [] });
+    if (failRead) {
+      mockIssueService.getDependencyReadiness.mockRejectedValue(new Error("Database unavailable"));
+    } else {
+      mockIssueService.getDependencyReadiness.mockResolvedValue({ isDependencyReady: ready, blockerIssueIds: [] });
+    }
+    const res = await request(await createApp()).patch("/api/issues/issue-1").send({ blockedByIssueIds: [] });
+    expect(res.status).toBe(200);
+    if (expectWake) {
+      await vi.waitFor(() => expect(mockWakeup).toHaveBeenCalledTimes(1));
+      expect(mockWakeup).toHaveBeenCalledWith("agent-1", expect.objectContaining({
+        reason: "issue_blockers_resolved",
+        contextSnapshot: expect.objectContaining({ source: "issue.blockers_removed", removedBlockerIssueIds: [blockerId] }),
+      }));
+    } else {
+      if (failRead) {
+        await vi.waitFor(() => expect(mockIssueService.getDependencyReadiness).toHaveBeenCalledWith(issue.id));
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockWakeup).not.toHaveBeenCalled();
+    }
   });
 
   it("wakes dependents when the final blocker transitions to done", async () => {

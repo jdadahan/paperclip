@@ -11,7 +11,14 @@ const CODEX_REMOTE_COMPACTION_RE = /remote\s+compact\s+task/i;
 const CODEX_USAGE_LIMIT_RE =
   /you(?:'|’)ve hit your usage limit for .+\.\s+switch to another model now,\s+or try again at\s+([^.!\n]+)(?:[.!]|\n|$)/i;
 
-export function parseCodexJsonl(stdout: string) {
+// Only inspect provider diagnostics, never tool output or assistant prose.
+const POLICY_STOP = /cyber[ -]?security risk|content[_ -]?(?:policy[_ -]?(?:violation|error)|filter(?:ed)?)|safety[_ -]?(?:violation|block(?:ed)?)|blocked by (?:a |the )?(?:safety|security|policy)|access denied|permission denied|operation not permitted|sandbox (?:denied|restriction)|user namespaces? (?:are )?disabled|bwrap:.*(?:namespace|seccomp)|\b(?:401|403) (?:forbidden|unauthorized)\b/i;
+
+export function parseCodexAttempt(stdout: string, stderr: string) {
+  let policyBlocked = POLICY_STOP.test(stderr);
+  let completed = false;
+  // A later failure can clear completion, but cannot undo earlier side effects.
+  let workObserved = false;
   let sessionId: string | null = null;
   let finalMessage: string | null = null;
   let errorMessage: string | null = null;
@@ -29,6 +36,14 @@ export function parseCodexJsonl(stdout: string) {
     if (!event) continue;
 
     const type = asString(event.type, "");
+    if (type === "turn.started" || type === "turn.completed" || type.startsWith("item.")) {
+      workObserved = true;
+    }
+    if (type === "error" || type === "turn.failed") {
+      policyBlocked ||= POLICY_STOP.test(line);
+      completed = false;
+    }
+    if (type === "thread.started" || type === "turn.started") completed = false;
     if (type === "thread.started") {
       sessionId = asString(event.thread_id, sessionId ?? "") || sessionId;
       continue;
@@ -50,6 +65,7 @@ export function parseCodexJsonl(stdout: string) {
     }
 
     if (type === "turn.completed") {
+      completed = true;
       const usageObj = parseObject(event.usage);
       usage.inputTokens = asNumber(usageObj.input_tokens, usage.inputTokens);
       usage.cachedInputTokens = asNumber(usageObj.cached_input_tokens, usage.cachedInputTokens);
@@ -65,11 +81,19 @@ export function parseCodexJsonl(stdout: string) {
   }
 
   return {
+    policyBlocked,
+    workObserved,
+    completed,
     sessionId,
     summary: finalMessage?.trim() ?? "",
     usage,
     errorMessage,
   };
+}
+
+export function parseCodexJsonl(stdout: string) {
+  const { sessionId, summary, usage, errorMessage } = parseCodexAttempt(stdout, "");
+  return { sessionId, summary, usage, errorMessage };
 }
 
 export function isCodexUnknownSessionError(stdout: string, stderr: string): boolean {

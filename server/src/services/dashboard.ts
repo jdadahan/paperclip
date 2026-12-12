@@ -3,6 +3,7 @@ import type { Db } from "@paperclipai/db";
 import { agents, approvals, companies, costEvents, heartbeatRuns, issues } from "@paperclipai/db";
 import { notFound } from "../errors.js";
 import { budgetService } from "./budgets.js";
+import { normalizeAgentRunLimit, resolveGlobalRunLimit } from "./run-admission.js";
 
 const DASHBOARD_RUN_ACTIVITY_DAYS = 14;
 
@@ -33,6 +34,34 @@ export function dashboardService(db: Db) {
         .then((rows) => rows[0] ?? null);
 
       if (!company) throw notFound("Company not found");
+
+      const executionAgents = await db.select({
+        id: agents.id, name: agents.name, status: agents.status, runtimeConfig: agents.runtimeConfig,
+      }).from(agents).where(eq(agents.companyId, companyId));
+      const executionRows = await db.select({
+        agentId: heartbeatRuns.agentId, status: heartbeatRuns.status, count: sql<number>`count(*)`,
+      }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId),
+        sql`${heartbeatRuns.status} in ('running', 'queued', 'scheduled_retry')`))
+        .groupBy(heartbeatRuns.agentId, heartbeatRuns.status);
+      const executionByAgent = executionAgents.map((agent) => {
+        const heartbeat = agent.runtimeConfig.heartbeat as Record<string, unknown> | undefined;
+        const count = (status: string) => Number(executionRows.find((row) => row.agentId === agent.id && row.status === status)?.count ?? 0);
+        const capacity = normalizeAgentRunLimit(heartbeat?.maxConcurrentRuns);
+        const running = count("running");
+        return {
+          id: agent.id, name: agent.name, status: agent.status, capacity, running,
+          queued: count("queued"), retrying: count("scheduled_retry"),
+          availableSlots: company.status === "active" && !["paused", "terminated", "pending_approval"].includes(agent.status)
+            ? Math.max(0, capacity - running) : 0,
+        };
+      });
+      const execution = {
+        running: executionByAgent.reduce((sum, agent) => sum + agent.running, 0),
+        queued: executionByAgent.reduce((sum, agent) => sum + agent.queued, 0),
+        globalLimit: resolveGlobalRunLimit(),
+        companyStatus: company.status,
+        agents: executionByAgent,
+      };
 
       const agentRows = await db
         .select({ status: agents.status, count: sql<number>`count(*)` })
@@ -136,6 +165,7 @@ export function dashboardService(db: Db) {
 
       return {
         companyId,
+        execution,
         agents: {
           active: agentCounts.active,
           running: agentCounts.running,
