@@ -767,7 +767,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     // A refusal takes precedence over timeout, stale session and rate-limit hints.
     // Keep the actual exit status, usage and session even for an ambiguous stop.
     const { policyBlocked, completed } = attempt.parsed;
-    const uncertain = attempt.proc.signal != null || attempt.proc.exitCode == null ||
+    const staleAfterWork = attempt.parsed.workObserved &&
+      isCodexUnknownSessionError(parsedError, attempt.rawStderr);
+    const uncertain = (staleAfterWork && attempt.proc.exitCode !== 0) || attempt.proc.signal != null || attempt.proc.exitCode == null ||
       (attempt.proc.exitCode === 0 && !completed);
     const diagnostics = { stderr: attempt.proc.stderr, errorMessage: fallbackErrorMessage };
     const transientUpstream = !policyBlocked && !uncertain && !attempt.proc.timedOut &&
@@ -780,7 +782,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       timedOut: attempt.proc.timedOut && !policyBlocked,
       errorMessage: policyBlocked ? "Codex provider or sandbox denied execution. Manual review required."
         : attempt.proc.timedOut ? `Timed out after ${timeoutSec}s`
-        : uncertain ? "Codex stopped without verified turn completion. Reconcile before retry."
+        : uncertain ? "Codex execution outcome is uncertain. Reconcile before retry."
         : attempt.proc.exitCode === 0 ? null : fallbackErrorMessage,
       errorCode: policyBlocked ? "codex_policy_blocked"
         : attempt.proc.timedOut ? "codex_timeout"
@@ -819,7 +821,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     if (
       sessionId &&
       !initial.parsed.policyBlocked &&
-      !initial.parsed.completed &&
+      !initial.parsed.workObserved &&
       !initial.proc.signal &&
       !initial.proc.timedOut &&
       (initial.proc.exitCode ?? 0) !== 0 &&

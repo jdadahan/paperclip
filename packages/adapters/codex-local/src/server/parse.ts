@@ -17,6 +17,8 @@ const POLICY_STOP = /cyber[ -]?security risk|content[_ -]?(?:policy[_ -]?(?:viol
 export function parseCodexAttempt(stdout: string, stderr: string) {
   let policyBlocked = POLICY_STOP.test(stderr);
   let completed = false;
+  // A later failure can clear completion, but cannot undo earlier side effects.
+  let workObserved = false;
   let sessionId: string | null = null;
   let finalMessage: string | null = null;
   let errorMessage: string | null = null;
@@ -34,6 +36,9 @@ export function parseCodexAttempt(stdout: string, stderr: string) {
     if (!event) continue;
 
     const type = asString(event.type, "");
+    if (type === "turn.started" || type === "turn.completed" || type.startsWith("item.")) {
+      workObserved = true;
+    }
     if (type === "error" || type === "turn.failed") {
       policyBlocked ||= POLICY_STOP.test(line);
       completed = false;
@@ -77,6 +82,7 @@ export function parseCodexAttempt(stdout: string, stderr: string) {
 
   return {
     policyBlocked,
+    workObserved,
     completed,
     sessionId,
     summary: finalMessage?.trim() ?? "",

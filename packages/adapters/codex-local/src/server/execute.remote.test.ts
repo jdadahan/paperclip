@@ -267,6 +267,11 @@ describe("codex remote execution", () => {
   });
 
   it.each([
+    { message: "unknown thread: remote compact task service unavailable", prior: "item.started", exitCode: 1, code: "codex_outcome_unknown" },
+    { message: "unknown thread", prior: "turn.started", exitCode: 1, code: "codex_outcome_unknown" },
+    { message: "session abc not found", prior: "item.completed", exitCode: 1, code: "codex_outcome_unknown" },
+    { message: "unknown session", prior: "turn.completed", exitCode: 1, code: "codex_outcome_unknown" },
+    { message: "unknown thread id", exitCode: 1, code: null, attempts: 2 },
     { message: "remote failure", exitCode: 1, code: "codex_outcome_unknown" },
     { message: "unknown thread; flagged for potential cybersecurity risk; try again later", exitCode: 1, code: "codex_policy_blocked" },
     { message: "content_policy_violation", exitCode: 0, code: "codex_policy_blocked" },
@@ -274,7 +279,7 @@ describe("codex remote execution", () => {
     { message: "timeout", exitCode: 1, code: "codex_timeout" },
     { message: "connection lost", exitCode: 0, code: "codex_outcome_unknown" },
     { message: "remote compact task: service unavailable", exitCode: 1, code: "codex_transient_upstream" },
-  ])("resumes the matching remote session once and handles $message", async ({ message, exitCode, code }) => {
+  ])("resumes the matching remote session and handles $message", async ({ message, exitCode, code, prior, attempts = 1 }) => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-codex-remote-resume-match-"));
     cleanupDirs.push(rootDir);
     const workspaceDir = path.join(rootDir, "workspace");
@@ -286,9 +291,18 @@ describe("codex remote execution", () => {
 
     runChildProcess.mockResolvedValueOnce({
       exitCode, signal: null, timedOut: message === "timeout", pid: 123, startedAt: new Date().toISOString(),
-      stdout: JSON.stringify({ type: "turn.failed", error: { message } }),
+      stdout: [
+        ...(prior ? [JSON.stringify({ type: prior })] : []),
+        JSON.stringify({ type: "turn.failed", error: { message } }),
+      ].join("\n"),
       stderr: "",
     });
+    if (attempts === 2) {
+      runChildProcess.mockResolvedValueOnce({
+        exitCode: 0, signal: null, timedOut: false, pid: 124, startedAt: new Date().toISOString(),
+        stdout: JSON.stringify({ type: "turn.completed" }), stderr: "",
+      });
+    }
     const result = await execute({
       runId: "run-ssh-resume",
       agent: {
@@ -344,10 +358,10 @@ describe("codex remote execution", () => {
     expect(result.errorCode).toBe(code);
     expect(result.costUsd).toBeNull();
     expect(result.resultJson).toMatchObject({
-      cliAttempts: 1, providerCalls: null, costStatus: "unavailable", turnCompleted: false,
+      cliAttempts: attempts, providerCalls: null, costStatus: "unavailable", turnCompleted: attempts === 2,
     });
-    expect(result.errorMessage).toBeTruthy();
-    expect(runChildProcess).toHaveBeenCalledTimes(1);
+    expect(Boolean(result.errorMessage)).toBe(attempts === 1);
+    expect(runChildProcess).toHaveBeenCalledTimes(attempts);
     const call = runChildProcess.mock.calls[0] as unknown as [string, string, string[]] | undefined;
     expect(call?.[2]).toEqual([
       "exec",
