@@ -1790,6 +1790,45 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     );
   });
 
+  for (const status of ["todo", "in_progress"] as const) {
+    it.each(["codex_policy_blocked", "codex_outcome_unknown", "codex_timeout", "cancelled"])(
+      `does not restart ${status} after %s, even on a second recovery pass`,
+      async (runErrorCode) => {
+        const { runId, agentId } = await seedStrandedIssueFixture({
+          status, runStatus: runErrorCode === "cancelled" ? "cancelled" :
+            runErrorCode === "codex_timeout" ? "timed_out" : "failed",
+          runErrorCode,
+        });
+        const heartbeat = heartbeatService(db);
+        expect(await heartbeat.scheduleBoundedRetry(runId)).toMatchObject({ outcome: "non_retryable" });
+        for (let pass = 0; pass < 2; pass++) {
+          await heartbeatService(db).reconcileStrandedAssignedIssues();
+        }
+        expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId))).toHaveLength(1);
+        expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId))).toHaveLength(1);
+      },
+    );
+  }
+
+  it("releases a cancelled issue lock without immediately creating another run", async () => {
+    const child = spawnAliveProcess();
+    childProcesses.add(child);
+    expect(isPidAlive(child.pid)).toBe(true);
+    const { runId, agentId, issueId } = await seedRunFixture({
+      agentStatus: "running",
+      processPid: child.pid,
+    });
+    const heartbeat = heartbeatService(db);
+    await heartbeat.cancelRun(runId);
+    expect(await waitForPidExit(child.pid!)).toBe(true);
+    await heartbeat.cancelRun(runId);
+    await heartbeatService(db).reconcileStrandedAssignedIssues();
+    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(issue.executionRunId).toBeNull();
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId))).toHaveLength(1);
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId))).toHaveLength(1);
+  });
+
   it("records manual cancellation stop metadata", async () => {
     const { runId } = await seedRunFixture({
       agentStatus: "running",

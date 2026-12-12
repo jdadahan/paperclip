@@ -4,6 +4,7 @@ import {
   isCodexTransientUpstreamError,
   isCodexUnknownSessionError,
   parseCodexJsonl,
+  parseCodexAttempt,
 } from "./parse.js";
 
 describe("parseCodexJsonl", () => {
@@ -136,5 +137,24 @@ describe("isCodexTransientUpstreamError", () => {
         ].join("\n"),
       }),
     ).toBe(false);
+  });
+});
+
+describe("Codex execution evidence", () => {
+  it("does not treat assistant text alone as completion or as a provider diagnostic", () => {
+    const text = JSON.stringify({ type: "item.completed", item: {
+      type: "agent_message", text: "Completed. Tested content_policy_violation.",
+    } });
+    expect(parseCodexAttempt(text, "")).toMatchObject({ completed: false, policyBlocked: false });
+    const done = JSON.stringify({ type: "turn.completed" });
+    expect(parseCodexAttempt([text, done].join("\n"), "")).toMatchObject({ completed: true, policyBlocked: false });
+  });
+
+  it("preserves an earlier refusal even when later messages suggest retry", () => {
+    const events = [
+      { type: "error", code: "content_policy_violation" },
+      { type: "turn.failed", error: { message: "unknown thread" } },
+    ];
+    expect(parseCodexAttempt(events.map(event => JSON.stringify(event)).join("\n"), "").policyBlocked).toBe(true);
   });
 });

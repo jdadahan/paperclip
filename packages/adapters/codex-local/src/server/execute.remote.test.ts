@@ -266,7 +266,15 @@ describe("codex remote execution", () => {
     ]);
   });
 
-  it("resumes saved Codex sessions for remote SSH execution when the remote identity matches", async () => {
+  it.each([
+    { message: "remote failure", exitCode: 1, code: "codex_outcome_unknown" },
+    { message: "unknown thread; flagged for potential cybersecurity risk; try again later", exitCode: 1, code: "codex_policy_blocked" },
+    { message: "content_policy_violation", exitCode: 0, code: "codex_policy_blocked" },
+    { message: "bwrap: Creating new namespace failed: Operation not permitted", exitCode: 1, code: "codex_policy_blocked" },
+    { message: "timeout", exitCode: 1, code: "codex_timeout" },
+    { message: "connection lost", exitCode: 0, code: "codex_outcome_unknown" },
+    { message: "remote compact task: service unavailable", exitCode: 1, code: "codex_transient_upstream" },
+  ])("resumes the matching remote session once and handles $message", async ({ message, exitCode, code }) => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-codex-remote-resume-match-"));
     cleanupDirs.push(rootDir);
     const workspaceDir = path.join(rootDir, "workspace");
@@ -276,7 +284,12 @@ describe("codex remote execution", () => {
     await mkdir(codexHomeDir, { recursive: true });
     await writeFile(path.join(codexHomeDir, "auth.json"), "{}", "utf8");
 
-    await execute({
+    runChildProcess.mockResolvedValueOnce({
+      exitCode, signal: null, timedOut: message === "timeout", pid: 123, startedAt: new Date().toISOString(),
+      stdout: JSON.stringify({ type: "turn.failed", error: { message } }),
+      stderr: "",
+    });
+    const result = await execute({
       runId: "run-ssh-resume",
       agent: {
         id: "agent-1",
@@ -328,6 +341,12 @@ describe("codex remote execution", () => {
       onLog: async () => {},
     });
 
+    expect(result.errorCode).toBe(code);
+    expect(result.costUsd).toBeNull();
+    expect(result.resultJson).toMatchObject({
+      cliAttempts: 1, providerCalls: null, costStatus: "unavailable", turnCompleted: false,
+    });
+    expect(result.errorMessage).toBeTruthy();
     expect(runChildProcess).toHaveBeenCalledTimes(1);
     const call = runChildProcess.mock.calls[0] as unknown as [string, string, string[]] | undefined;
     expect(call?.[2]).toEqual([
