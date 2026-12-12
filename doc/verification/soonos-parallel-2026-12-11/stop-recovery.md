@@ -35,3 +35,11 @@ PAPERCLIP_REQUIRE_POSTGRES_TESTS=true pnpm exec vitest run --maxWorkers=2 --minW
 ```
 
 Check for skipped database suites. These tests use local child processes, test adapters and temporary databases. They do not certify a hosted CTO dispatch, remote cancellation, production recovery or paid usage.
+
+## Evidence from 12 December 2026
+
+Operator session in Codex Cloud, code revision f61e5b684e7c3a7aed41f6821cade734db3f2405. The 24 focused files passed 277/277 with no skips, including 58 process recovery, 19 retry scheduling, 17 admission, 33 Codex adapter and 131 adapter-utils tests. The remaining 19 tests exercise the server's Codex integration. TypeScript passed for the Codex adapter and server after building shared and plugin SDK.
+
+The initial sandbox denied local PostgreSQL sockets and did not capture child stdout. Cloud test execution with temporary PostgreSQL passed the new tests. One existing descendant-exit assertion initially failed with unreaped children under PID 1. The final run used a Linux child subreaper parent for the suite, with no test assertion changed or skipped. The stop test started a live Node process, cancelled twice, verified PID exit and lock release, then checked for duplicate work after reconciliation. Recovery tests recreated the service over the same database. This is not a live provider run or a full worker restart.
+
+The isolated revert of the code revision produced tree 3f09e490fbe62594b965f6f547d10d82046b97f5, identical to parent 37d6ba8. No rollback was applied to the PR or production. This evidence-only follow-up is separate from the tested code commit.
