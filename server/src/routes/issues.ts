@@ -4802,6 +4802,51 @@ export function issueRoutes(
         }
       }
 
+      // Removing a blocker is also a dependency-resolution event. No blocker
+      // will transition to done after its edge has been removed, so that hook
+      // alone would leave an otherwise eligible issue stranded indefinitely.
+      if (
+        Array.isArray(req.body.blockedByIssueIds) &&
+        issue.assigneeAgentId &&
+        !assigneeChanged &&
+        !executionStageWakeup &&
+        existing.status === issue.status &&
+        ["todo", "blocked"].includes(issue.status)
+      ) {
+        const remainingIds = new Set(req.body.blockedByIssueIds as string[]);
+        const removedBlockerIssueIds = (existingRelations?.blockedBy ?? [])
+          .map((relation) => relation.id)
+          .filter((blockerId) => !remainingIds.has(blockerId));
+        if (removedBlockerIssueIds.length > 0) {
+          const readiness = await svc.getDependencyReadiness(issue.id).catch((err) => {
+            logger.warn({ err, issueId: issue.id }, "failed to evaluate dependency readiness after blocker removal");
+            return null;
+          });
+          if (readiness?.isDependencyReady) {
+            addWakeup(issue.assigneeAgentId, {
+              source: "automation",
+              triggerDetail: "system",
+              reason: "issue_blockers_resolved",
+              payload: {
+                issueId: issue.id,
+                removedBlockerIssueIds,
+                blockerIssueIds: readiness.blockerIssueIds,
+              },
+              requestedByActorType: actor.actorType,
+              requestedByActorId: actor.actorId,
+              contextSnapshot: {
+                issueId: issue.id,
+                taskId: issue.id,
+                wakeReason: "issue_blockers_resolved",
+                source: "issue.blockers_removed",
+                removedBlockerIssueIds,
+                blockerIssueIds: readiness.blockerIssueIds,
+              },
+            });
+          }
+        }
+      }
+
       const becameDone = existing.status !== "done" && issue.status === "done";
       if (becameDone) {
         const dependents = await svc.listWakeableBlockedDependents(issue.id);

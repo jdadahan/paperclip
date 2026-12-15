@@ -39,7 +39,7 @@ import {
   joinPromptSections,
 } from "@paperclipai/adapter-utils/server-utils";
 import {
-  parseCodexJsonl,
+  parseCodexAttempt,
   extractCodexRetryNotBefore,
   isCodexTransientUpstreamError,
   isCodexUnknownSessionError,
@@ -731,25 +731,15 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         stderr: cleanedStderr,
       },
       rawStderr: proc.stderr,
-      parsed: parseCodexJsonl(proc.stdout),
+      parsed: parseCodexAttempt(proc.stdout, proc.stderr),
     };
   };
 
   const toResult = (
-    attempt: { proc: { exitCode: number | null; signal: string | null; timedOut: boolean; stdout: string; stderr: string }; rawStderr: string; parsed: ReturnType<typeof parseCodexJsonl> },
+    attempt: { proc: { exitCode: number | null; signal: string | null; timedOut: boolean; stdout: string; stderr: string }; rawStderr: string; parsed: ReturnType<typeof parseCodexAttempt> },
     clearSessionOnMissingSession = false,
     isRetry = false,
   ): AdapterExecutionResult => {
-    if (attempt.proc.timedOut) {
-      return {
-        exitCode: attempt.proc.exitCode,
-        signal: attempt.proc.signal,
-        timedOut: true,
-        errorMessage: `Timed out after ${timeoutSec}s`,
-        clearSession: clearSessionOnMissingSession,
-      };
-    }
-
     const canFallbackToRuntimeSession = !isRetry && !forceFreshSession;
     const resolvedSessionId =
       attempt.parsed.sessionId ??
@@ -774,34 +764,31 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       parsedError ||
       stderrLine ||
       `Codex exited with code ${attempt.proc.exitCode ?? -1}`;
-    const transientRetryNotBefore =
-      (attempt.proc.exitCode ?? 0) !== 0
-        ? extractCodexRetryNotBefore({
-            stdout: attempt.proc.stdout,
-            stderr: attempt.proc.stderr,
-            errorMessage: fallbackErrorMessage,
-          })
-        : null;
-    const transientUpstream =
-      (attempt.proc.exitCode ?? 0) !== 0 &&
-      isCodexTransientUpstreamError({
-        stdout: attempt.proc.stdout,
-        stderr: attempt.proc.stderr,
-        errorMessage: fallbackErrorMessage,
-      });
+    // A refusal takes precedence over timeout, stale session and rate-limit hints.
+    // Keep the actual exit status, usage and session even for an ambiguous stop.
+    const { policyBlocked, completed } = attempt.parsed;
+    const staleAfterWork = attempt.parsed.workObserved &&
+      isCodexUnknownSessionError(parsedError, attempt.rawStderr);
+    const uncertain = (staleAfterWork && attempt.proc.exitCode !== 0) || attempt.proc.signal != null || attempt.proc.exitCode == null ||
+      (attempt.proc.exitCode === 0 && !completed);
+    const diagnostics = { stderr: attempt.proc.stderr, errorMessage: fallbackErrorMessage };
+    const transientUpstream = !policyBlocked && !uncertain && !attempt.proc.timedOut &&
+      attempt.proc.exitCode !== 0 && isCodexTransientUpstreamError(diagnostics);
+    const transientRetryNotBefore = transientUpstream ? extractCodexRetryNotBefore(diagnostics) : null;
 
     return {
       exitCode: attempt.proc.exitCode,
       signal: attempt.proc.signal,
-      timedOut: false,
-      errorMessage:
-        (attempt.proc.exitCode ?? 0) === 0
-          ? null
-          : fallbackErrorMessage,
-      errorCode:
-        transientUpstream
-          ? "codex_transient_upstream"
-          : null,
+      timedOut: attempt.proc.timedOut && !policyBlocked,
+      errorMessage: policyBlocked ? "Codex provider or sandbox denied execution. Manual review required."
+        : attempt.proc.timedOut ? `Timed out after ${timeoutSec}s`
+        : uncertain ? "Codex execution outcome is uncertain. Reconcile before retry."
+        : attempt.proc.exitCode === 0 ? null : fallbackErrorMessage,
+      errorCode: policyBlocked ? "codex_policy_blocked"
+        : attempt.proc.timedOut ? "codex_timeout"
+        : uncertain ? "codex_outcome_unknown"
+        : transientUpstream ? "codex_transient_upstream"
+        : attempt.proc.exitCode !== 0 ? "codex_outcome_unknown" : null,
       errorFamily: transientUpstream ? "transient_upstream" : null,
       retryNotBefore: transientRetryNotBefore ? transientRetryNotBefore.toISOString() : null,
       usage: attempt.parsed.usage,
@@ -814,6 +801,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       billingType,
       costUsd: null,
       resultJson: {
+        cliAttempts: isRetry ? 2 : 1,
+        providerCalls: null,
+        costStatus: "unavailable",
+        turnCompleted: completed,
         stdout: attempt.proc.stdout,
         stderr: attempt.proc.stderr,
         ...(transientUpstream ? { errorFamily: "transient_upstream" } : {}),
@@ -829,9 +820,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const initial = await runAttempt(sessionId);
     if (
       sessionId &&
+      !initial.parsed.policyBlocked &&
+      !initial.parsed.workObserved &&
+      !initial.proc.signal &&
       !initial.proc.timedOut &&
       (initial.proc.exitCode ?? 0) !== 0 &&
-      isCodexUnknownSessionError(initial.proc.stdout, initial.rawStderr)
+      isCodexUnknownSessionError(initial.parsed.errorMessage ?? "", initial.rawStderr)
     ) {
       await onLog(
         "stdout",

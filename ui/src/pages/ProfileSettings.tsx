@@ -27,6 +27,12 @@ export function ProfileSettings() {
   const [name, setName] = useState("");
   const [image, setImage] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [changingPassword, setChangingPassword] = useState(false);
   const sessionQuery = useQuery({
     queryKey: queryKeys.auth.session,
     queryFn: () => authApi.getSession(),
@@ -266,6 +272,59 @@ export function ProfileSettings() {
               {updateMutation.isPending ? "Saving..." : "Save profile"}
             </Button>
           </div>
+        </form>
+        <form
+          className="max-w-md space-y-4 border-t pt-6"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (changingPassword) return;
+            setPasswordMessage(null);
+            setPasswordError(null);
+            if (newPassword !== confirmPassword) {
+              setPasswordError("New passwords do not match.");
+              return;
+            }
+            if (newPassword === currentPassword) {
+              setPasswordError("Choose a different new password.");
+              return;
+            }
+            setChangingPassword(true);
+            try {
+              await authApi.changePassword({ currentPassword, newPassword });
+              setPasswordMessage("Password changed. Other sessions have been signed out.");
+              void queryClient.invalidateQueries({ queryKey: queryKeys.auth.session });
+            } catch {
+              setPasswordError("Could not change password. Check your current password and try again. If needed, sign in again first.");
+            } finally {
+              setCurrentPassword("");
+              setNewPassword("");
+              setConfirmPassword("");
+              setChangingPassword(false);
+            }
+          }}
+        >
+          <h2 className="text-base font-semibold">Change password</h2>
+          <p className="text-sm text-muted-foreground">Changing your password signs out other sessions.</p>
+          <div className="space-y-2">
+            <Label htmlFor="current-password">Current password</Label>
+            <Input id="current-password" name="currentPassword" type="password" autoComplete="current-password" required
+              value={currentPassword} disabled={changingPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="new-password">New password</Label>
+            <Input id="new-password" name="newPassword" type="password" autoComplete="new-password" required minLength={8} maxLength={128}
+              value={newPassword} disabled={changingPassword} onChange={(event) => setNewPassword(event.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="confirm-password">Confirm new password</Label>
+            <Input id="confirm-password" name="confirmPassword" type="password" autoComplete="new-password" required minLength={8} maxLength={128}
+              value={confirmPassword} disabled={changingPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
+          </div>
+          {passwordError ? <p role="alert" className="text-sm text-destructive">{passwordError}</p> : null}
+          {passwordMessage ? <p role="status" className="text-sm">{passwordMessage}</p> : null}
+          <Button type="submit" disabled={changingPassword || !currentPassword || newPassword.length < 8 || !confirmPassword}>
+            {changingPassword ? "Changing..." : "Change password"}
+          </Button>
         </form>
       </section>
     </div>

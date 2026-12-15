@@ -4,6 +4,8 @@ on:
   pull_request:
     branches:
       - master
+      - codex/mission-00a-railway
+      - codex/mission-00a-http-log-redaction
 
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
@@ -44,6 +46,9 @@ jobs:
 
       - name: Validate Dockerfile deps stage
         run: node ./scripts/check-docker-deps-stage.mjs
+
+      - name: Test Dockerfile deps stage checker
+        run: node --test ./scripts/check-docker-deps-stage.test.mjs
 
       - name: Reject git push in adapter/runtime code
         run: node ./scripts/check-no-git-push.mjs
@@ -132,6 +137,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Prepare parallel execution test dependencies
+        if: matrix.group == 'general-server'
+        run: pnpm --filter @paperclipai/plugin-sdk ensure-build-deps
+
+      - name: Require real PostgreSQL for parallel execution regression tests
+        if: matrix.group == 'general-server'
+        working-directory: server
+        env:
+          PAPERCLIP_REQUIRE_POSTGRES_TESTS: 'true'
+        run: pnpm exec vitest run src/__tests__/run-admission.test.ts src/__tests__/issue-blocking-graph-concurrency.test.ts src/__tests__/issue-dependency-wakeups-routes.test.ts src/__tests__/dashboard-service.test.ts --config vitest.config.ts
+
       - name: Run grouped general test suites
         run: pnpm test:run:general -- --group '${{ matrix.group }}'
 
@@ -180,6 +196,13 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Verify Docker entrypoint against disposable volumes
+        run: |
+          sh -n scripts/docker-entrypoint.sh
+          sh -n scripts/test-docker-entrypoint.sh
+          docker build --target base -t paperclip-entrypoint-qa .
+          sh scripts/test-docker-entrypoint.sh paperclip-entrypoint-qa
 
   verify_serialized_server:
     name: Verify serialized server suites (${{ matrix.shard_label }})
@@ -308,7 +331,8 @@ jobs:
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
-        if: always()
+        # Keep this operator fork's validation log-only: artifact storage is not approved.
+        if: ${{ always() && github.repository != 'jdadahan/paperclip' }}
         with:
           name: playwright-report
           path: |
