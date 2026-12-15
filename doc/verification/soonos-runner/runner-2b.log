@@ -1,0 +1,4 @@
+[soonos-runner 2026-12-15T05:36:57.577Z] op c25254e1: replay
+[soonos-runner 2026-12-15T05:36:57.648Z] replay: terminal op already reported, nothing to do
+[soonos-runner 2026-12-15T05:36:57.655Z] op 579d4a98: resume (fence 2)
+[soonos-runner 2026-12-15T05:37:05.642Z] op 579d4a98 => ready-for-CEO

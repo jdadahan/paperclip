@@ -1,0 +1,9 @@
+[soonos-runner 2026-12-15T05:37:51.843Z] op c25254e1: replay
+[soonos-runner 2026-12-15T05:37:51.904Z] replay: terminal op already reported, nothing to do
+[soonos-runner 2026-12-15T05:37:51.905Z] op 579d4a98: replay
+[soonos-runner 2026-12-15T05:37:51.924Z] replay: terminal op already reported, nothing to do
+[soonos-runner 2026-12-15T05:37:51.928Z] op 38bbf5f7: new
+[soonos-runner 2026-12-15T05:37:51.976Z] paperclip issue SOO-4 (created, agent woken by assignment)
+[soonos-runner 2026-12-15T05:37:56.994Z] paperclip unavailable (1/6): paperclip_unreachable:ECONNREFUSED
+[soonos-runner 2026-12-15T05:38:07.005Z] paperclip unavailable (2/6): paperclip_unreachable:ECONNREFUSED
+[soonos-runner 2026-12-15T05:39:00.100Z] op 38bbf5f7 => ready-for-CEO
