@@ -1,0 +1,4 @@
+[soonos-runner 2026-12-15T05:36:16.996Z] op c25254e1: replay
+[soonos-runner 2026-12-15T05:36:17.043Z] replay: terminal op already reported, nothing to do
+[soonos-runner 2026-12-15T05:36:17.044Z] op 579d4a98: new
+[soonos-runner 2026-12-15T05:36:17.089Z] paperclip issue SOO-3 (created, agent woken by assignment)
