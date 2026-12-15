@@ -291,6 +291,29 @@ export function Dashboard() {
             />
           </div>
 
+          {data.execution && (
+            <section className="rounded-lg border border-border p-4 space-y-3" aria-label="Parallel execution">
+              <h2 className="text-sm font-semibold">Parallel execution</h2>
+              <p className="text-sm text-muted-foreground">
+                {data.execution.running} concurrent runs · {data.execution.queued} queued · {data.execution.companyStatus}
+                {data.execution.globalLimit === null ? " · Global limit not configured" : ` · Instance limit: ${data.execution.globalLimit}`}
+              </p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead><tr><th>Agent</th><th>Status</th><th>Running / limit</th><th>Queued</th><th>Retrying</th><th>Open slots</th></tr></thead>
+                  <tbody>{data.execution.agents.map((agent) => (
+                    <tr key={agent.id} className="border-t border-border">
+                      <td className="py-2"><Link to={`/agents/${agent.id}`}>{agent.name}</Link></td>
+                      <td>{agent.status}</td><td>{agent.running} / {agent.capacity}</td>
+                      <td>{agent.queued}</td><td>{agent.retrying}</td><td>{agent.availableSlots}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              <p className="text-xs text-muted-foreground">Open slots are agent capacity, subject to the shared instance limit, budgets, permissions and dependencies.</p>
+            </section>
+          )}
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <ChartCard title="Run Activity" subtitle="Last 14 days">
               <RunActivityChart activity={data.runActivity} />

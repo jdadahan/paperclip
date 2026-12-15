@@ -2,6 +2,7 @@ import express from "express";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { actorMiddleware } from "../middleware/auth.js";
+import { logger } from "../middleware/logger.js";
 
 function createSelectChain(rows: unknown[]) {
   return {
@@ -64,6 +65,39 @@ describe("actorMiddleware authenticated session profile", () => {
       memberships: [],
       isInstanceAdmin: false,
     });
+  });
+
+  it("does not log session resolution errors or raw URLs containing credentials", async () => {
+    const marker = "SYNTHETIC_SESSION_SECRET_104";
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const app = express();
+      app.use(
+        actorMiddleware(createDb(), {
+          deploymentMode: "authenticated",
+          resolveSession: async () => {
+            throw new Error(marker);
+          },
+        }),
+      );
+      app.get("/actor/:id", (req, res) => {
+        res.json({ type: req.actor.type });
+      });
+
+      const res = await request(app)
+        .get(`/actor/${marker}?token=${marker}`)
+        .set("Cookie", `session=${marker}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ type: "none" });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        { method: "GET" },
+        "Failed to resolve auth session from request headers",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("trusts Cloud tenant identity headers and seeds board access", async () => {
