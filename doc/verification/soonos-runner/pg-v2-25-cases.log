@@ -1,0 +1,13 @@
+ WARN  Issue while reading "/root/.npmrc". EACCES: permission denied, open '/root/.npmrc'
+ WARN  Issue while reading "/root/.npmrc". EACCES: permission denied, open '/root/.npmrc'
+Warning: Ignoring extra certs from `/root/.ccr/ca-bundle.crt`, load failed: error:8000000D:system library::Permission denied
+ WARN  Issue while reading "/root/.npmrc". EACCES: permission denied, open '/root/.npmrc'
+{"kind":"sequential-smoke","cases":18,"status":"PASS","postgres":"18.1","source":"efbfdcbe0cc5c35c7ed0a1b04ef453f584caa6d2","ddl":"296ec7772438738ccfafe10078d04360ef3012d9","smoke":"4243d5d5921236c115d80dda18f31780c37ae6e6"}
+{"kind":"concurrent-reservation","status":"PASS","observedBlocking":true,"rows":1}
+{"kind":"concurrent-legacy-alias","status":"PASS","aliases":0,"observedBlocking":true}
+{"kind":"concurrent-alias-first","status":"PASS","runs":0,"remainingAlias":1,"observedBlocking":true}
+{"kind":"fixed-snapshot-denied","mode":"REPEATABLE READ","writer":"alias","status":"PASS"}
+{"kind":"fixed-snapshot-denied","mode":"REPEATABLE READ","writer":"run","status":"PASS"}
+{"kind":"fixed-snapshot-denied","mode":"SERIALIZABLE","writer":"alias","status":"PASS"}
+{"kind":"fixed-snapshot-denied","mode":"SERIALIZABLE","writer":"run","status":"PASS"}
+exit=0
