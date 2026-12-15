@@ -8712,8 +8712,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           .where(eq(issues.id, issue.id));
       }
 
-      // Release the stale lock, but leave deferred requests unpromoted.
-      if (requiresManualReview(run)) return { kind: "released" as const };
+      // Release the stale lock, but leave deferred requests unpromoted. An explicit
+      // cancellation is the exception: it must not authorize system retries or
+      // recoveries, but a comment a human queued while the run was active is a new
+      // request and still has to be promoted (system-origin wakes stay deferred below).
+      const manualReview = requiresManualReview(run);
+      if (manualReview && run.errorCode !== "cancelled") return { kind: "released" as const };
 
       while (true) {
         const deferred = await tx
@@ -8731,6 +8735,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           .then((rows) => rows[0] ?? null);
 
         if (!deferred) break;
+        if (manualReview && deferred.requestedByActorType !== "user") break;
 
         const deferredAgent = await tx
           .select()
@@ -8918,6 +8923,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           reopenedActivity,
         };
       }
+
+      // A manual-review stop (including explicit cancellation) never authorizes an automatic recovery run.
+      if (manualReview) return { kind: "released" as const };
 
       const issueNeedsImmediateRecovery =
         (issue.status === "todo" || issue.status === "in_progress") &&
