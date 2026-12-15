@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Usage:
 //   runner.mjs run    --repo OWNER/REPO --issue N [--comment ID]   scan GitHub issue for authorized missions, dispatch, supervise, report
+//   runner.mjs watch  --repo OWNER/REPO --issue N [--interval SEC]   long-lived loop = resume + run, no external caller needed
 //   runner.mjs resume                                              resume every non-terminal operation found in the state dir (restart recovery)
 //   runner.mjs status                                              print persisted state
 //   runner.mjs rearm  --op ID                                      CoS/CTO only: reopen a blocked operation (new attempt budget)
@@ -84,6 +85,18 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (cmd === "status") { for (const op of store.list()) { const s = store.read(op); console.log(JSON.stringify({ op, status: s.status, attempts: s.attempts, resumes: s.resumes, fence: s.fence, costUsd: s.costUsd, blocker: s.blocker })); } return 0; }
   if (cmd === "rearm") { store.withMutex(a.op, () => { const s = store.read(a.op); if (!s) throw new Error("unknown op"); s.status = "running"; s.fence += 1; s.blocker = null; s.finishedAt = null; s.reportedAt = null; s.wakeups = []; s.rearmedAt = store.iso(); s.dispatchedAt = store.iso(); s.heartbeatAt = store.iso(); s.owner = null; store.write(a.op, s); }); return 0; }
 
+  if (cmd === "watch") { // one long-lived process: resume interrupted ops, then pick up new authorized missions, forever
+    const intervalMs = Number(a.interval ?? 30) * 1000; let stop = false; let failures = 0;
+    for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { stop = true; log(`${sig}: stopping after current tick`); });
+    log(`watch started (${a.repo}#${a.issue}, every ${intervalMs / 1000}s)`);
+    while (!stop) {
+      try { await main(["resume"], env); await main(["run", "--repo", a.repo, "--issue", String(a.issue)], env); failures = 0; }
+      catch (e) { failures += 1; log(`watch tick failed (${failures}): ${e.message}`); }
+      const wait = Math.min(intervalMs * 2 ** Math.min(failures, 4), 600000); // bounded backoff, never exits on transient errors
+      for (let t = 0; t < wait && !stop; t += 1000) await sleep(1000);
+    }
+    return 0;
+  }
   let targets = [];
   if (cmd === "run") {
     const repo = a.repo, issue = Number(a.issue);
