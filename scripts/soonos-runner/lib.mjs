@@ -57,6 +57,8 @@ export function parseMissions(comments, { allowedAuthors, allowedRoots }) {
 function validateMission(r, allowedRoots) {
   for (const k of ["decision", "slot", "title", "task"]) if (typeof r[k] !== "string" || !r[k].trim()) return `missing:${k}`;
   if (!Number.isInteger(r.revision) || r.revision < 1) return "bad_revision";
+  const cap = r.limits?.maxCostUsd;
+  if (cap !== undefined && (typeof cap !== "number" || !Number.isFinite(cap) || cap < 0)) return "bad_cost_limit";
   const cwd = r.target?.cwd;
   if (typeof cwd !== "string" || !path.isAbsolute(cwd)) return "bad_target_cwd";
   const resolved = real(cwd);
@@ -76,7 +78,7 @@ function normalizeMission(r) {
     acceptance: { argv: r.acceptance.argv, protectedPaths: [...new Set([...DEFAULT_PROTECTED, ...(r.acceptance.protectedPaths ?? [])])] },
     limits: {
       maxAttempts: Math.min(Math.max(Number(l.maxAttempts) || 3, 1), 5),
-      maxCostUsd: Math.min(Math.max(Number(l.maxCostUsd) || 2, 0.1), 5),
+      maxCostUsd: Math.min(l.maxCostUsd ?? 0, 5),
       maxMinutes: Math.min(Math.max(Number(l.maxMinutes) || 20, 1), 60),
     },
   };
@@ -215,7 +217,15 @@ export function buildPaperclipDescription(mission, op, state) {
   ].filter((l) => l !== "").join("\n");
 }
 
+export function assertDispatchBudget(mission, allowPaid = false) {
+  const cap = mission?.limits?.maxCostUsd;
+  if (typeof cap !== "number" || !Number.isFinite(cap) || cap < 0) throw new Error("invalid_cost_limit");
+  if (cap === 0) throw new Error("zero_spend_adapter_unverified");
+  if (allowPaid !== true) throw new Error("positive_budget_not_authorized");
+}
+
 export async function supervise(ctx) {
+  assertDispatchBudget(ctx.mission, ctx.allowPaid);
   const { store, op, fence, mission, pc, deps, log } = ctx;
   const t = { tickMs: 5000, retryGraceSec: 45, maxNetFailures: 6, ...ctx.timing };
   let netFail = 0, passStreak = 0, backoff = 0;
@@ -291,6 +301,7 @@ export async function supervise(ctx) {
 }
 
 export async function dispatch(ctx) {
+  assertDispatchBudget(ctx.mission, ctx.allowPaid);
   const { store, op, fence, mission, pc, log } = ctx;
   let st = update(store, op, fence, {});
   if (st.paperclipIssueId) return st; // already dispatched (resume): never create a second issue
@@ -304,6 +315,13 @@ export async function dispatch(ctx) {
 
 // ---- receipts back to GitHub (idempotent) and CoS pointer -----------------------------------------------
 export function renderReceipt(st, mission, accept, { runId }) {
+  if (st.preflightBlocked) return [
+    `<!-- soonos-receipt op=${st.op} status=${st.status} at=${st.finishedAt} -->`,
+    `### ${sanitize(mission.title)} — blocage avant exécution`,
+    `Mission : ${sanitize(st.repo)}#${st.issue} · **CTO NON DÉMARRÉ**`,
+    `Motif : ${sanitize(st.blocker)}. Aucun lancement ni appel fournisseur.`,
+    "Prochaine action : valider l’exécuteur autorisé et sa facturation avant toute reprise.",
+  ].join("\n");
   const a = st.acceptance ?? accept ?? {};
   const verdict = { "ready-for-CEO": "VÉRIFIÉ — prêt pour validation CEO (aucun merge/déploiement effectué)", "blocked-approval": "BLOQUÉ — permission requise (non relancé automatiquement)", "blocked-technical": "BLOQUÉ — technique" }[st.status] ?? st.status;
   const durSec = Math.round((Date.parse(st.finishedAt) - Date.parse(st.dispatchedAt)) / 1000);
