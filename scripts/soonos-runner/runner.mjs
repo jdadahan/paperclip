@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Usage:
 //   runner.mjs run    --repo OWNER/REPO --issue N [--comment ID]   scan GitHub issue for authorized missions, dispatch, supervise, report
-//   runner.mjs watch  --repo OWNER/REPO --issue N [--interval SEC]   long-lived loop = resume + run, no external caller needed
+//   runner.mjs watch  --repo OWNER/REPO --issues 115,183 [--interval SEC]  resume + scan explicitly approved issue inboxes
+//   runner.mjs inspect --repo OWNER/REPO --issue N                 read-only mission format check
 //   runner.mjs resume                                              resume every non-terminal operation found in the state dir (restart recovery)
 //   runner.mjs status                                              print persisted state
 //   runner.mjs rearm  --op ID                                      CoS/CTO only: reopen a blocked operation (new attempt budget)
@@ -13,7 +14,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  StateStore, TERMINAL, claim, update, parseMissions, operationId, paperclipClient, prepareTarget,
+  StateStore, TERMINAL, claim, update, parseMissions, operationId, paperclipClient, prepareTarget, assertDispatchBudget,
   verifyAcceptance, dispatch, supervise, reportOnce, SupersededError, UnavailableError,
 } from "./lib.mjs";
 
@@ -38,6 +39,7 @@ function args(argv) {
 function config(env = process.env) {
   const need = (k) => { if (!env[k]) throw new Error(`missing env ${k}`); return env[k]; };
   return {
+    allowPaid: env.SOONOS_ALLOW_PAID_DISPATCH === "explicitly-approved",
     stateDir: env.SOONOS_RUNNER_STATE ?? path.join(os.homedir(), ".soonos-runner", "state"),
     allowedAuthors: (env.SOONOS_ALLOWED_AUTHORS ?? "jdadahan").split(","),
     allowedRoots: (env.SOONOS_ALLOWED_ROOTS ?? "").split(",").filter(Boolean).map((p) => path.resolve(p)),
@@ -57,8 +59,9 @@ async function lockCmd(cfg, verb, key, owner, runId) {
 
 export async function runOperation({ cfg, store, op, owner, claimed, mission, repo, issue, deps }) {
   const fence = claimed.state.fence;
-  const ctx = { store, op, fence, mission, pc: cfg.pc, deps, log, timing: cfg.timing };
+  const ctx = { store, op, fence, mission, pc: cfg.pc, deps, log, timing: cfg.timing, allowPaid: cfg.allowPaid };
   try {
+    assertDispatchBudget(mission, cfg.allowPaid);
     if (!claimed.state.baseSha) { const t = await prepareTarget(mission, op); update(store, op, fence, t); }
     await dispatch(ctx);
     const st = await supervise(ctx);
@@ -76,8 +79,27 @@ export async function runOperation({ cfg, store, op, owner, claimed, mission, re
   }
 }
 
+export function watchIssues(raw) {
+  const values=String(raw ?? '').split(',').map(s=>s.trim());
+  if (!values.length || values.length>100 || values.some(s=>!/^\d+$/.test(s) || !Number.isSafeInteger(Number(s)) || Number(s)<1)) throw new Error('invalid_watch_issues');
+  return [...new Set(values.map(Number))];
+}
+
+export function inspectComments(comments, policy) {
+  const { accepted, rejected } = parseMissions(comments, policy);
+  return { comments: comments.length, machineReadable: accepted.length, rejected,
+    dispatchable: 0, status: accepted.length ? "blocked_pending_runtime_and_budget_verification" : "no_executable_mission" };
+}
+
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const a = args(argv); const cmd = a._[0];
+  if (cmd === "inspect") {
+    const policy = { allowedAuthors: (env.SOONOS_ALLOWED_AUTHORS ?? "jdadahan").split(","), allowedRoots: (env.SOONOS_ALLOWED_ROOTS ?? "").split(",").filter(Boolean).map(p => path.resolve(p)) };
+    const comments = await ghCli.listComments(a.repo, Number(a.issue));
+    const result = inspectComments(comments, policy);
+    console.log(JSON.stringify(result));
+    return 0;
+  }
   const cfg = config(env);
   const store = new StateStore(cfg.stateDir);
   const deps = { sleep, now: () => Date.now(), acceptance: verifyAcceptance, gh: ghCli };
@@ -86,11 +108,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (cmd === "rearm") { store.withMutex(a.op, () => { const s = store.read(a.op); if (!s) throw new Error("unknown op"); s.status = "running"; s.fence += 1; s.blocker = null; s.finishedAt = null; s.reportedAt = null; s.wakeups = []; s.rearmedAt = store.iso(); s.dispatchedAt = store.iso(); s.heartbeatAt = store.iso(); s.owner = null; store.write(a.op, s); }); return 0; }
 
   if (cmd === "watch") { // one long-lived process: resume interrupted ops, then pick up new authorized missions, forever
-    const intervalMs = Number(a.interval ?? 30) * 1000; let stop = false; let failures = 0;
+    const issueList = watchIssues(a.issues ?? a.issue ?? env.SOONOS_WATCH_ISSUES);
+    const secs = Number(a.interval ?? 30);
+    if (!Number.isFinite(secs) || secs < 15 || secs > 600) throw new Error("invalid_watch_interval");
+    const intervalMs = secs * 1000; let stop = false; let failures = 0;
     for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { stop = true; log(`${sig}: stopping after current tick`); });
-    log(`watch started (${a.repo}#${a.issue}, every ${intervalMs / 1000}s)`);
+    log(`watch started (${a.repo} issues ${issueList.join(",")}, every ${intervalMs / 1000}s)`);
     while (!stop) {
-      try { await main(["resume"], env); await main(["run", "--repo", a.repo, "--issue", String(a.issue)], env); failures = 0; }
+      try { await main(["resume"], env); for (const issue of issueList) { if (stop) break; await main(["run", "--repo", a.repo, "--issue", String(issue)], env); } failures = 0; }
       catch (e) { failures += 1; log(`watch tick failed (${failures}): ${e.message}`); }
       const wait = Math.min(intervalMs * 2 ** Math.min(failures, 4), 600000); // bounded backoff, never exits on transient errors
       for (let t = 0; t < wait && !stop; t += 1000) await sleep(1000);
@@ -133,6 +158,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         log(`replay: terminal op, receipt ${rep.posted ? "posted" : "already present"}, no re-dispatch`);
       } else log("replay: terminal op already reported, nothing to do");
       continue;
+    }
+    // Fail before acquiring a remote lock or mutating a workspace/provider.
+    try { assertDispatchBudget(t.mission, cfg.allowPaid); } catch (e) {
+      const s = update(store, t.op, claimed.state.fence, { status: "blocked-technical", blocker: e.message, preflightBlocked: true, finishedAt: store.iso() });
+      const rep = await reportOnce({ gh: deps.gh, repo: t.repo, issue: t.issue, st: s, mission: t.mission, runId: `PREFLIGHT-${t.op.slice(0, 8)}` });
+      update(store, t.op, claimed.state.fence, { reportedAt: store.iso(), receiptUrl: rep.url ?? null });
+      code = Math.max(code, 2); continue;
     }
     const lock = await lockCmd(cfg, "acquire", `issue-${t.issue}`, "claude-code-runner", `soonos-${t.op.slice(0, 8)}`);
     if (lock) update(store, t.op, claimed.state.fence, { lock });
