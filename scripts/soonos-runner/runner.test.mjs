@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   StateStore, claim, update, operationId, parseMissions, supervise, dispatch, reportOnce, renderReceipt,
-  SupersededError, UnavailableError, MISSION_MARKER, TERMINAL,
+  SupersededError, UnavailableError, MISSION_MARKER, TERMINAL, assertDispatchBudget,
 } from "./lib.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "soonos-runner-"));
@@ -67,7 +67,7 @@ test("claim: 8 concurrent processes -> exactly one executes", async () => {
 function harness({ runsSeq, accSeq, comments = [], limits = {} }) {
   let t = Date.parse("2026-12-15T06:00:00Z"); const now = () => t;
   const store = new StateStore(tmp(), now);
-  const mission = { ...parseMissions([mkComment({ ...goodMission, limits })], policy).accepted[0].mission };
+  const mission = { ...parseMissions([mkComment({ ...goodMission, limits: { maxCostUsd: 2, ...limits } })], policy).accepted[0].mission };
   const st = claim(store, "op", "me", { status: "running", dispatchedAt: new Date(t).toISOString(), paperclipIssueId: "I1", baseSha: "b" }, 90).state;
   const calls = { wake: [], cancel: [], patch: [] }; let i = 0, j = 0;
   const pc = {
@@ -75,7 +75,7 @@ function harness({ runsSeq, accSeq, comments = [], limits = {} }) {
     patchIssue: async (id, b) => calls.patch.push([id, b.status]), comments: async () => comments, cancelRun: async (id) => calls.cancel.push(id), wake: async (b) => calls.wake.push(b.idempotencyKey),
   };
   const deps = { now, sleep: async (ms) => { t += ms; }, acceptance: async () => accSeq[Math.min(j++, accSeq.length - 1)] };
-  const ctx = { store, op: "op", fence: st.fence, mission, pc, deps, log: () => {}, timing: { tickMs: 5000, retryGraceSec: 45, maxNetFailures: 3 } };
+  const ctx = { store, op: "op", fence: st.fence, mission, pc, deps, log: () => {}, allowPaid: true, timing: { tickMs: 5000, retryGraceSec: 45, maxNetFailures: 3 } };
   return { ctx, store, calls };
 }
 const PASS = { pass: true, commits: 1, testExit: 0, tail: "ok", headSha: "h", protectedTouched: [], strayFiles: [] };
@@ -206,3 +206,22 @@ test("review#7 only the runner's own comment counts as an existing receipt, and 
   assert.equal((await reportOnce({ gh, repo: "o/r", issue: 1, st, mission, runId: "R" })).posted, false);
   assert.equal((await reportOnce({ gh, repo: "o/r", issue: 1, st: { ...st, finishedAt: "2026-12-15T07:00:00Z" }, mission, runId: "R" })).posted, true, "after a rearm the new verdict is reported");
 });
+
+import { inspectComments, watchIssues } from "./runner.mjs";
+test("zero budget remains zero; absent defaults zero; invalid budget rejected", () => {
+ for (const limits of [{}, {maxCostUsd:0}]) { const m=parseMissions([mkComment({...goodMission,limits})],policy).accepted[0].mission; assert.equal(m.limits.maxCostUsd,0); assert.throws(()=>assertDispatchBudget(m,true),/zero_spend_adapter_unverified/); }
+ for (const cap of [-1,"0",null]) assert.equal(parseMissions([mkComment({...goodMission,limits:{maxCostUsd:cap}})],policy).accepted.length,0);
+});
+test("unapproved positive or zero cost cannot even query Paperclip", async()=>{
+ const h=harness({runsSeq:[[]],accSeq:[FAIL]});let calls=0;const pc={findIssue:async()=>{calls++;return null},createIssue:async()=>{calls++;return {id:"x"}}};
+ await assert.rejects(()=>dispatch({...h.ctx,allowPaid:false,pc}),/positive_budget_not_authorized/);
+ await assert.rejects(()=>dispatch({...h.ctx,mission:{...h.ctx.mission,limits:{...h.ctx.mission.limits,maxCostUsd:0}},pc}),/zero_spend_adapter_unverified/);
+ assert.equal(calls,0);
+});
+test("read-only inspector distinguishes plain text from executable format",()=>{
+ const p=inspectComments([{body:"CEO approved #183; please start"}],policy);assert.equal(p.machineReadable,0);assert.equal(p.status,"no_executable_mission");
+ const q=inspectComments([mkComment(goodMission)],policy);assert.equal(q.machineReadable,1);assert.equal(q.dispatchable,0);
+});
+
+test("watch scans an explicit deduplicated issue allowlist",()=>{assert.deepEqual(watchIssues("115,183,115"),[115,183]);for(const v of [undefined,"115,","a","0","-1","1e3"])assert.throws(()=>watchIssues(v),/invalid_watch_issues/);});
+test("preflight receipt does not falsely claim agent execution",()=>{const b=renderReceipt({op:"x",repo:"o/r",issue:183,status:"blocked-technical",finishedAt:"2026-12-23T00:00Z",preflightBlocked:true,blocker:"zero_spend_adapter_unverified"},{title:"scene"},null,{runId:"x"});assert.match(b,/CTO NON DÉMARRÉ/);assert.doesNotMatch(b,/Agent\/runtime/);});
